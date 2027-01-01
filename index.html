@@ -220,7 +220,7 @@ const settings = {
  * Ayat yang tiada dalam EN kekal Melayu, jadi tambah baris baru di sini bila tambah teks baru.
  */
 const EN = {
-  Utama: 'Home', Bola: 'Football', Badminton: 'Badminton', Temasya: 'Games', Lain: 'More', 'Kalendar sukan': 'Sports calendar', 'Sukan lain': 'Other sports',
+  Utama: 'Home', Bola: 'Football', Badminton: 'Badminton', Temasya: 'Games', Lain: 'More', Latihan: 'Training', Pelan: 'Plan', Atlet: 'Athletes', Ujian: 'Tests', 'Latih tubi': 'Drills', 'Kalendar sukan': 'Sports calendar', 'Sukan lain': 'Other sports',
   Skor: 'Scores', Kedudukan: 'Tables', 'Liga Malaysia': 'Malaysia', Berita: 'News', Kejohanan: 'Events', Pemain: 'Players',
   Kawan: 'Friends', Ranking: 'Ranking', Juara: 'Champions', Pingat: 'Medals', Malaysia: 'Malaysia', F1: 'F1', Hoki: 'Hockey', Basikal: 'Cycling',
   '‹ Kembali': '‹ Back', Tetapan: 'Settings', 'Hari ini': 'Today', Tamat: 'FT', 'Tamat (MT)': 'FT (AET)', 'Tamat (Pen)': 'FT (Pens)',
@@ -3042,7 +3042,7 @@ const ToolView = (() => {
   let lock = null;
   async function keepAwake() {
     const page = pages.length ? topPage() : null;
-    const want = canStayAwake() && !document.hidden && Boolean(page) && ((page.type === 'board') || (settings.awake && (page.type === 'multi' || (page.type === 'match' && page.match.state === 'live'))));
+    const want = canStayAwake() && !document.hidden && Boolean(page) && ((['board', 'tclock', 'ttimer'].includes(page.type)) || (settings.awake && (page.type === 'multi' || (page.type === 'match' && page.match.state === 'live'))));
     if (!want) { if (lock) { lock.release().catch(() => {}); lock = null; } return; }
     if (lock && !lock.released) return;
     try { lock = await navigator.wakeLock.request('screen'); } catch (err) { console.warn('wakeLock', err); blocked = err.name === 'NotAllowedError' && !document.hidden; }
@@ -6445,6 +6445,972 @@ Object.assign(EN, {
 });
 </script>
 
+<script>
+/**
+ * Bank latihan dan penjana pelan harian. Semua dikira dalam telefon, tiada server.
+ * Umur: 0 = 7–9, 1 = 10–12, 2 = 13–15, 3 = 16–17 tahun.
+ * Had keselamatan: sekurang-kurangnya sehari rehat seminggu, sesi berat tidak berturut-turut, minggu ke-4 ringan.
+ */
+const TrainPlan = (() => {
+  const DAY_MS = 86400000;
+  const LEVELS = [['Rendah, 7–9 tahun', 'Primary, age 7–9'], ['Rendah, 10–12 tahun', 'Primary, age 10–12'], ['Menengah, 13–15 tahun', 'Secondary, age 13–15'], ['Menengah, 16–17 tahun', 'Secondary, age 16–17']];
+  const MAX_DAYS = [3, 5, 6, 6];
+  const SPORTS = {
+    xc: ['Merentas desa', 'Cross-country', 'run'],
+    foot: ['Bola sepak', 'Football', 'ball'],
+    sprint: ['Balapan (pecut)', 'Sprints', 'pulse'],
+    shot: ['Lontar peluru', 'Shot put', 'target'],
+    long: ['Lompat jauh', 'Long jump', 'chance'],
+    high: ['Lompat tinggi', 'High jump', 'flag'],
+    fit: ['Kecergasan', 'Fitness', 'lift'],
+  };
+  const PHASES = { base: ['Asas', 'Base'], spec: ['Khusus', 'Specific'], comp: ['Pertandingan', 'Competition'] };
+
+  // kunci: [nama, name, cara, how, alat, gear]
+  const DRILLS = {
+    jog: ['Lari anak', 'Easy jog', 'Perlahan, masih boleh bercakap. Tukar arah beberapa kali.', 'Slow enough to talk. Change direction a few times.'],
+    dynamic: ['Regangan dinamik', 'Dynamic stretches', 'Ayun kaki depan dan sisi, pusing pinggul, lunge berjalan. 8 kali setiap satu.', 'Leg swings front and side, hip circles, walking lunges. 8 of each.'],
+    abc: ['Latih tubi ABC larian', 'Running ABCs', 'Lutut tinggi, tumit ke punggung, A-skip. Badan tegak, hujung kaki mendarat bawah pinggul.', 'High knees, heel flicks, A-skips. Stand tall, land under the hips.'],
+    strides: ['Lari laju terkawal', 'Strides', 'Naikkan laju sedikit demi sedikit sampai kira-kira 80 peratus. Jalan balik sebagai rehat.', 'Build up to about 80 percent. Walk back as rest.'],
+    tag: ['Permainan kejar', 'Tag game', 'Kawasan 20 × 20 m. Tukar pengejar setiap minit.', 'A 20 × 20 m area. Change the chaser every minute.', 'Kon', 'Cones'],
+    ballwarm: ['Sentuhan bola bebas', 'Free ball touches', 'Setiap murid satu bola. Gelecek dalam kotak, tukar kaki bila wisel berbunyi.', 'One ball each. Dribble in a box, change foot on the whistle.', 'Bola, kon', 'Balls, cones'],
+    walk: ['Jalan perlahan', 'Easy walk', 'Sampai nafas kembali biasa. Minum air sedikit demi sedikit.', 'Until breathing is normal. Sip water.'],
+    stretch: ['Regangan statik', 'Static stretches', 'Betis, peha depan, peha belakang, pinggul. Tahan 20 saat setiap sisi, jangan henjut.', 'Calves, quads, hamstrings, hips. Hold 20 seconds a side, no bouncing.'],
+
+    easyrun: ['Larian mudah', 'Easy run', 'Laju yang masih boleh bercakap. Murid kecil boleh lari 2 minit, jalan 1 minit.', 'Conversation pace. Younger pupils can run 2 minutes, walk 1.'],
+    longrun: ['Larian jauh', 'Long run', 'Lebih lama, bukan lebih laju. Atas rumput atau tanah kalau ada.', 'Longer, not faster. On grass or trail if possible.'],
+    hill: ['Lari naik bukit', 'Hill repeats', 'Langkah pendek, lutut naik, tangan kuat. Jalan turun sebagai rehat.', 'Short steps, lift the knees, drive the arms. Walk down as rest.', 'Cerun sederhana', 'Gentle slope'],
+    fartlek: ['Fartlek', 'Fartlek', 'Bergilir 1 minit laju dan 1 minit perlahan, tanpa berhenti.', 'Alternate 1 minute fast and 1 minute easy without stopping.'],
+    repeats: ['Larian ulangan', 'Interval runs', 'Semua ulangan sama laju. Berhenti kalau masa jatuh banyak.', 'Keep every repeat at the same pace. Stop if times drop a lot.', 'Jam randik', 'Stopwatch'],
+    racepace: ['Laju pertandingan', 'Race pace', 'Lari pada laju yang dirancang untuk hari pertandingan.', 'Run at the pace planned for race day.', 'Jam randik', 'Stopwatch'],
+    corner: ['Selekoh dan memotong', 'Corners and passing', 'Selekoh: langkah pendek, badan condong sedikit. Memotong: laju 10 langkah.', 'Corners: short steps, lean slightly. Passing: speed up for 10 steps.', 'Kon', 'Cones'],
+    startpack: ['Latihan permulaan beramai-ramai', 'Mass start practice', 'Mula serentak, 50 m laju, kemudian terus masuk laju sendiri.', 'Start together, 50 m quick, then settle into your own pace.'],
+
+    rondo: ['Rondo', 'Rondo', '4 lawan 1 atau 5 lawan 2 dalam kotak. Dua sentuhan sahaja untuk yang mahir.', '4 v 1 or 5 v 2 in a box. Two touches for the skilled ones.', 'Bola, kon', 'Ball, cones'],
+    passgate: ['Hantaran melalui pintu', 'Passing through gates', 'Berpasangan, jarak 8 hingga 15 m. Guna sisi dalam kaki, kaki sokong di sebelah bola.', 'In pairs, 8 to 15 m apart. Inside of the foot, standing foot beside the ball.', 'Bola, kon', 'Balls, cones'],
+    touch: ['Sentuhan pertama', 'First touch', 'Terima sambil pusing ke ruang kosong, bukan berhentikan bola di bawah kaki.', 'Receive while turning into space, not stopping the ball under the foot.', 'Bola', 'Balls'],
+    slalom: ['Gelecek slalom', 'Slalom dribble', 'Sentuhan rapat melalui 6 kon, pulang laju.', 'Close touches through 6 cones, fast on the way back.', 'Bola, 6 kon', 'Balls, 6 cones'],
+    onevone: ['1 lawan 1', '1 v 1', 'Kawasan 10 × 15 m. Penyerang cuba lepasi garisan, bertukar peranan setiap kali.', 'A 10 × 15 m area. Attacker tries to cross the line, swap roles each time.', 'Bola, kon', 'Balls, cones'],
+    finish: ['Penyudah', 'Finishing', 'Terima di luar kotak, satu sentuhan, rembat. Utamakan tepat dahulu.', 'Receive outside the box, one touch, shoot. Accuracy first.', 'Bola, gol', 'Balls, goal'],
+    cross: ['Hantaran lintang', 'Crossing', 'Dari sayap ke dua penyerang yang masuk ke tiang dekat dan jauh. Bola rendah.', 'From the wing to two runners at near and far post. Low balls.', 'Bola, gol', 'Balls, goal'],
+    jockey: ['Bertahan: melambatkan lawan', 'Defending: jockeying', 'Badan mengiring, rendah, jarak selengan. Tunggu sentuhan yang jauh baru rampas.', 'Side on, low, an arm away. Wait for a heavy touch to tackle.', 'Bola, kon', 'Balls, cones'],
+    press: ['Tekanan berkumpulan', 'Pressing as a unit', '6 lawan 4. Yang dekat tekan, yang lain tutup hantaran. Rampas dalam 6 saat.', '6 v 4. Nearest presses, others block passes. Win it in 6 seconds.', 'Bola, baju latihan', 'Balls, bibs'],
+    ssg: ['Permainan kecil', 'Small-sided game', '3 lawan 3 hingga 5 lawan 5, padang kecil, gol kecil. Semua kena banyak sentuh bola.', '3 v 3 to 5 v 5, small pitch and goals. Everyone gets many touches.', 'Bola, baju latihan, kon', 'Balls, bibs, cones'],
+    setpiece: ['Bola mati', 'Set pieces', 'Sepakan penjuru dan percuma. Setiap pemain tahu tempat masing-masing.', 'Corners and free kicks. Each player knows their place.', 'Bola, gol', 'Balls, goal'],
+
+    stand10: ['Pecut dari berdiri', 'Standing starts', 'Condong, tolak tanah kuat, tangan laju. Pandang ke bawah 5 langkah pertama.', 'Lean, push the ground hard, fast arms. Look down for the first 5 steps.'],
+    falling: ['Mula dari jatuh ke depan', 'Falling starts', 'Condong sampai hampir jatuh, baru pecut. Belajar sudut badan.', 'Lean until you almost fall, then sprint. Teaches body angle.'],
+    crouch: ['Permulaan mencangkung', 'Crouch starts', 'Tangan di belakang garisan, punggung naik sedikit atas bahu, keluar rendah.', 'Hands behind the line, hips slightly above shoulders, drive out low.'],
+    blocks: ['Permulaan dengan blok', 'Block starts', 'Blok depan kira-kira 2 tapak dari garisan, belakang 3 tapak. Tolak dua-dua kaki.', 'Front block about 2 feet from the line, back block 3. Push with both feet.', 'Blok permulaan', 'Starting blocks'],
+    flying: ['Pecut terbang', 'Flying sprints', 'Larian masuk 20 m, kemudian laju penuh pada jarak yang diberi. Muka dan bahu longgar.', '20 m run-in, then full speed for the distance. Relaxed face and shoulders.', 'Kon', 'Cones'],
+    wicket: ['Lari atas garisan', 'Stride-line runs', 'Letak garisan atau kon rata ikut langkah. Lutut naik, kaki jatuh bawah badan.', 'Lay flat markers at stride length. Knees up, feet land under the body.', 'Kon rata', 'Flat markers'],
+    endur: ['Daya tahan pecut', 'Speed endurance', 'Laju 90 peratus dan kekalkan bentuk larian. Rehat penuh.', '90 percent effort, hold your form. Full recovery.', 'Jam randik', 'Stopwatch'],
+    bend: ['Lari selekoh', 'Bend running', 'Condong ke dalam, tangan kanan ayun lebih luas. Lari rapat garisan dalam.', 'Lean in, right arm swings wider. Run close to the inside line.'],
+    baton: ['Pertukaran baton', 'Baton exchange', 'Tangan penerima terbuka ke belakang, pemberi sebut "ya". Dua-dua sedang laju.', 'Receiver holds an open hand back, giver calls. Both at speed.', 'Baton', 'Baton'],
+    relay: ['Lari berganti-ganti', 'Relay race', 'Pasukan 4 orang, jarak pendek. Semua dapat giliran.', 'Teams of 4, short legs. Everyone gets a turn.', 'Baton, kon', 'Batons, cones'],
+
+    chestpush: ['Tolak bola dari dada', 'Chest push throws', 'Kaki selebar bahu, tolak dari dada dengan dua tangan. Guna kaki, bukan tangan sahaja.', 'Feet shoulder width, push from the chest with both hands. Use the legs.', 'Bola medisin atau bola lembut', 'Medicine or soft ball'],
+    grip: ['Pegang dan letak di leher', 'Grip and neck position', 'Peluru di pangkal jari, rapat ke leher, siku keluar. Jangan baling macam bola.', 'Shot at the base of the fingers, against the neck, elbow out. Never throw it like a ball.', 'Peluru', 'Shot'],
+    standput: ['Lontaran berdiri', 'Standing put', 'Mula dari posisi kuasa. Urutan: kaki, pinggul, dada, tangan.', 'Start in the power position. Order: legs, hips, chest, arm.', 'Peluru, kawasan selamat', 'Shot, safe sector'],
+    stepput: ['Lontaran dengan langkah sisi', 'Side-step put', 'Satu langkah ke tepi masuk posisi kuasa, kemudian terus lontar.', 'One side step into the power position, then put straight away.', 'Peluru', 'Shot'],
+    glide: ['Gelincir', 'Glide', 'Mula membelakangi sektor, tolak rendah, kaki kanan masuk tengah bulatan. Cuba tanpa peluru dahulu.', 'Start facing away, drive low, back foot lands mid-circle. Try without the shot first.', 'Bulatan lontaran', 'Throwing circle'],
+    fullput: ['Lontaran penuh', 'Full puts', 'Ikut peraturan: masuk, lontar, keluar dari belakang bulatan. Ukur yang terbaik.', 'By the rules: enter, put, leave from the back. Measure the best.', 'Peluru, pita ukur', 'Shot, tape'],
+    overback: ['Baling ke belakang atas kepala', 'Overhead back throw', 'Cangkung, lonjak, lepas bila tangan di atas kepala. Pastikan tiada orang di belakang.', 'Squat, drive up, release overhead. Check nobody is behind.', 'Bola medisin', 'Medicine ball'],
+
+    runup: ['Larian landas', 'Run-up', 'Kira langkah yang sama setiap kali. Tanda tempat mula, semakin laju ke papan.', 'Use the same number of steps each time. Mark the start, speed up to the board.', 'Pita ukur, penanda', 'Tape, markers'],
+    poptake: ['Lonjakan pendek', 'Short take-offs', '5 hingga 7 langkah. Tapak rata, lutut bebas naik tinggi, pandang depan.', '5 to 7 steps. Flat foot, free knee drives up, look ahead.', 'Jurang pasir', 'Sand pit'],
+    landing: ['Pendaratan', 'Landing', 'Kaki di depan, tumit cecah dahulu, lutut lipat dan rebah ke sisi. Gembur pasir dahulu.', 'Feet forward, heels first, fold the knees and fall to the side. Rake the sand first.', 'Jurang pasir', 'Sand pit'],
+    fulllong: ['Lompatan penuh', 'Full jumps', 'Larian landas penuh. Rekod jarak dan tempat kaki di papan.', 'Full run-up. Record the distance and foot placement on the board.', 'Jurang pasir, pita ukur', 'Sand pit, tape'],
+    broad: ['Lompat jauh berdiri', 'Standing long jump', 'Ayun tangan, lompat dua kaki, mendarat lembut dengan lutut lipat.', 'Swing the arms, two-foot jump, soft landing with bent knees.', 'Permukaan lembut', 'Soft surface'],
+    bound: ['Lompat bertukar kaki', 'Bounding', 'Langkah jauh dan tinggi, tolak kuat setiap kaki. Atas rumput.', 'Long, high strides, push hard off each leg. On grass.'],
+    hop: ['Lompat ketinting', 'Hopping', 'Satu kaki, lutut lembut. Sama banyak kiri dan kanan.', 'One leg, soft knee. Equal left and right.'],
+
+    curve: ['Lari lengkung J', 'J-curve run', 'Lurus 4 langkah, kemudian melengkung 4 hingga 5 langkah. Badan condong ke dalam.', 'Straight for 4 steps, then curve for 4 to 5. Lean into the curve.', 'Kon', 'Cones'],
+    scissors: ['Gaya gunting', 'Scissors jump', 'Kaki dekat palang naik dahulu, mendarat atas kaki. Selamat untuk semua umur.', 'Leg nearest the bar goes first, land on the feet. Safe for every age.', 'Palang atau tali getah, tilam', 'Bar or elastic, mat'],
+    highpop: ['Lonjakan satu kaki', 'One-foot take-offs', '3 hingga 5 langkah, tapak rata, lutut dan tangan naik serentak. Sentuh sasaran tinggi.', '3 to 5 steps, flat foot, knee and arms up together. Touch a high target.'],
+    backover: ['Lompat ke belakang atas tilam', 'Standing back flop', 'Dari berdiri, lompat ke belakang, angkat pinggul, mendarat atas belakang badan. Tilam tebal wajib.', 'From standing, jump back, lift the hips, land on the upper back. Thick mat required.', 'Tilam lompat tinggi', 'High jump mat'],
+    flop: ['Gaya Fosbury', 'Fosbury flop', 'Larian lengkung, bahu lepasi palang dahulu, pinggul naik, kaki ikut. Hanya dengan tilam penuh dan jurulatih.', 'Curved run, shoulders clear first, hips up, legs follow. Only with a full mat and a coach.', 'Tilam lompat tinggi, palang', 'High jump mat, bar'],
+    fullhigh: ['Lompatan melepasi palang', 'Jumps over the bar', 'Mula 15 cm bawah rekod terbaik. Naik 3 hingga 5 cm.', 'Start 15 cm below the best. Go up 3 to 5 cm.', 'Palang, tilam, pita ukur', 'Bar, mat, tape'],
+
+    squat: ['Cangkung', 'Squats', 'Tumit di tanah, dada tegak, lutut ikut arah kaki.', 'Heels down, chest up, knees track the toes.'],
+    lunge: ['Lunge', 'Lunges', 'Langkah jauh, lutut belakang hampir cecah tanah. Kira setiap kaki.', 'Long step, back knee almost touches. Count each leg.'],
+    pushup: ['Tekan tubi', 'Push-ups', 'Badan lurus. Murid kecil boleh guna lutut atau dinding.', 'Body straight. Younger pupils can use knees or a wall.'],
+    plank: ['Plank', 'Plank', 'Siku bawah bahu, punggung tidak jatuh. Nafas biasa.', 'Elbows under shoulders, hips level. Keep breathing.'],
+    curlup: ['Ringkuk tubi separa', 'Partial curl-ups', 'Lutut bengkok, angkat bahu sahaja, turun perlahan.', 'Knees bent, lift the shoulders only, lower slowly.'],
+    bridge: ['Angkat pinggul', 'Hip bridges', 'Baring, tolak tumit, kemaskan punggung di atas.', 'Lie down, push through the heels, squeeze at the top.'],
+    calf: ['Jengket', 'Calf raises', 'Naik laju, turun perlahan. Pegang dinding kalau perlu.', 'Up fast, down slow. Hold a wall if needed.'],
+    burpee: ['Burpee', 'Burpees', 'Ikut kemampuan. Boleh langkah, tak perlu lompat.', 'At your own level. Step instead of jumping if needed.'],
+    bear: ['Jalan beruang', 'Bear crawl', 'Tangan dan kaki, lutut tak cecah tanah. 10 m pergi dan balik.', 'Hands and feet, knees off the ground. 10 m there and back.'],
+    stepup: ['Naik turun bangku', 'Step-ups', 'Ikut rentak, seluruh tapak atas bangku. Tukar kaki di tengah masa.', 'Keep to a beat, whole foot on the bench. Change legs halfway.', 'Bangku kukuh', 'Sturdy bench'],
+    skip: ['Lompat tali', 'Skipping rope', 'Lompat rendah, hujung kaki, pergelangan tangan yang pusing.', 'Low jumps on the toes, turn with the wrists.', 'Tali lompat', 'Skipping rope'],
+    shuttle: ['Lari ulang-alik 4 × 10 m', '4 × 10 m shuttle', 'Rendahkan badan semasa pusing, sentuh garisan dengan tangan.', 'Get low to turn, touch the line by hand.', 'Kon', 'Cones'],
+    ladder: ['Tangga ketangkasan', 'Agility ladder', 'Satu kaki, dua kaki, sisi. Ringan dan cepat.', 'One foot, two feet, sideways. Light and quick.', 'Tangga atau kapur', 'Ladder or chalk'],
+    zigzag: ['Lari zigzag', 'Zigzag run', '6 kon jarak 3 m. Tolak dengan kaki luar.', '6 cones 3 m apart. Push off the outside foot.', 'Kon', 'Cones'],
+    reach: ['Jangkauan melunjur', 'Sit and reach', 'Duduk lutut lurus, capai ke depan perlahan, tahan 20 saat.', 'Sit with straight knees, reach slowly, hold 20 seconds.'],
+    balance: ['Imbangan satu kaki', 'One-leg balance', 'Lutut lembut, pandang satu titik. Cuba pejam mata kalau mudah.', 'Soft knee, look at one point. Close the eyes if it is easy.'],
+  };
+
+  // Item: [latihan, set, ulangan, rehat saat] atau [latihan, 'min', minit]. Senarai empat nilai ikut umur; null = tak sesuai untuk umur itu.
+  const S = (ms, en, hard, goal, goalEn, main, fit) => ({ name: [ms, en], hard, goal: [goal, goalEn], main, fit });
+  const LEGS = [['squat', [1, 2, 3, 3], [8, 10, 12, 15], 45], ['lunge', [1, 2, 2, 3], [6, 8, 10, 12], 45], ['calf', [1, 2, 2, 3], [10, 12, 15, 20], 30]];
+  const CORE = [['plank', [2, 2, 3, 3], ['10s', '20s', '30s', '45s'], 30], ['bridge', [1, 2, 2, 3], [8, 10, 12, 15], 30], ['curlup', [1, 2, 2, 3], [8, 10, 15, 20], 30]];
+  const UPPER = [['pushup', [1, 2, 3, 3], [5, 8, 10, 15], 45], ['bear', [2, 2, 3, 3], '10 m', 45], ['plank', [2, 2, 3, 3], ['10s', '20s', '30s', '45s'], 30]];
+  const SESSIONS = {
+    xc: {
+      easy: S('Larian mudah', 'Easy running', 0, 'Bina asas daya tahan tanpa penat sangat.', 'Build endurance without getting too tired.', [['easyrun', 'min', [8, 15, 25, 35]], ['strides', [2, 3, 4, 5], '60 m', 60]], CORE),
+      hill: S('Kuasa bukit', 'Hill power', 1, 'Kuatkan kaki dan bentuk larian.', 'Stronger legs and better form.', [['easyrun', 'min', [4, 6, 8, 10]], ['hill', [4, 5, 6, 8], ['10s', '15s', '20s', '30s'], 90]], LEGS),
+      fartlek: S('Fartlek', 'Fartlek', 1, 'Biasakan badan dengan perubahan laju.', 'Get used to changes of pace.', [['fartlek', 'min', [6, 10, 16, 24]], ['corner', [3, 4, 4, 5], '40 m', 45]], CORE),
+      interval: S('Larian ulangan', 'Intervals', 1, 'Naikkan laju yang boleh dikekalkan.', 'Raise the pace you can hold.', [['repeats', [4, 5, 5, 5], ['150 m', '300 m', '400 m', '800 m'], [60, 90, 90, 120]], ['strides', [2, 2, 3, 3], '60 m', 60]], CORE),
+      long: S('Larian jauh', 'Long run', 1, 'Tambah masa berlari sedikit demi sedikit.', 'Extend running time step by step.', [['longrun', 'min', [12, 24, 38, 52]]], [['bridge', [1, 2, 2, 2], [8, 10, 12, 15], 30], ['balance', 2, ['10s', '20s', '30s', '30s'], 20]]),
+      skill: S('Teknik dan taktik', 'Technique and tactics', 0, 'Selekoh, memotong dan permulaan.', 'Corners, passing and starts.', [['easyrun', 'min', [5, 8, 12, 15]], ['corner', [3, 4, 5, 5], '40 m', 45], ['startpack', [2, 3, 3, 4], '80 m', 90]], LEGS),
+      pace: S('Laju pertandingan', 'Race pace', 1, 'Rasa laju hari pertandingan. Jangan lebih.', 'Feel race-day pace. No faster.', [['easyrun', 'min', [4, 6, 8, 10]], ['racepace', [2, 3, 3, 3], ['200 m', '400 m', '800 m', '1 km'], [90, 120, 150, 180]]], [['balance', 2, ['10s', '20s', '30s', '30s'], 20]]),
+    },
+    foot: {
+      pass: S('Hantaran dan kawalan', 'Passing and control', 0, 'Hantaran tepat dan sentuhan pertama yang baik.', 'Accurate passes and a good first touch.', [['passgate', [3, 3, 4, 4], ['10', '12', '15', '20'], 30], ['touch', [2, 3, 3, 4], [8, 10, 10, 12], 30], ['rondo', [2, 3, 4, 4], ['2 min', '2 min', '3 min', '4 min'], 60], ['ssg', [2, 2, 2, 3], ['5 min', '6 min', '8 min', '8 min'], 90]], CORE),
+      dribble: S('Gelecek dan 1 lawan 1', 'Dribbling and 1 v 1', 1, 'Berani bawa bola dan lepasi lawan.', 'Be brave on the ball and beat an opponent.', [['slalom', [3, 4, 5, 6], ['2', '2', '2', '2'], 45], ['onevone', [4, 5, 6, 8], ['20s', '20s', '30s', '30s'], 60], ['ssg', [2, 2, 3, 3], ['5 min', '6 min', '7 min', '8 min'], 90]], LEGS),
+      shoot: S('Penyudah', 'Finishing', 0, 'Rembatan tepat dengan dua-dua kaki.', 'Accurate shots with both feet.', [['touch', [2, 2, 3, 3], [8, 8, 10, 10], 30], ['finish', [3, 3, 4, 4], [5, 6, 6, 8], 60], ['cross', [null, null, 3, 4], [0, 0, 6, 8], 60], ['ssg', [2, 2, 2, 3], ['5 min', '6 min', '8 min', '8 min'], 90]], CORE),
+      defend: S('Bertahan', 'Defending', 1, 'Lambatkan lawan dan rampas bersama-sama.', 'Delay the opponent and win the ball together.', [['jockey', [3, 4, 5, 5], ['20s', '20s', '30s', '30s'], 45], ['onevone', [3, 4, 5, 6], ['20s', '20s', '30s', '30s'], 60], ['press', [null, null, 4, 5], ['', '', '2 min', '3 min'], 90], ['ssg', [2, 2, 2, 3], ['5 min', '6 min', '8 min', '8 min'], 90]], UPPER),
+      speed: S('Laju dan ketangkasan', 'Speed and agility', 1, 'Tukar arah dengan cepat, dengan dan tanpa bola.', 'Change direction quickly, with and without the ball.', [['ladder', [3, 3, 4, 4], ['10 m', '10 m', '10 m', '10 m'], 30], ['stand10', [4, 5, 6, 8], ['10 m', '10 m', '15 m', '20 m'], 45], ['zigzag', [3, 4, 4, 5], '15 m', 45], ['ssg', [2, 2, 3, 3], ['5 min', '6 min', '6 min', '8 min'], 90]], LEGS),
+      match: S('Permainan dan bola mati', 'Match play and set pieces', 0, 'Kekalkan susunan pasukan dan kenal tugas sendiri.', 'Keep team shape and know your job.', [['rondo', [2, 2, 3, 3], ['2 min', '2 min', '3 min', '3 min'], 45], ['setpiece', [1, 2, 3, 3], [4, 5, 6, 6], 60], ['ssg', [2, 3, 3, 3], ['6 min', '7 min', '10 min', '12 min'], 120]], CORE),
+    },
+    sprint: {
+      accel: S('Pecutan awal', 'Acceleration', 1, 'Tolak tanah kuat pada 10 hingga 30 meter pertama.', 'Push hard in the first 10 to 30 metres.', [['falling', [3, 3, 4, 4], '10 m', 60], ['stand10', [4, 5, 5, 6], ['15 m', '20 m', '30 m', '30 m'], [60, 90, 120, 150]], ['relay', [2, 2, null, null], ['40 m', '50 m', '', ''], 120]], LEGS),
+      maxv: S('Laju maksimum', 'Top speed', 1, 'Lari laju sambil badan longgar.', 'Run fast while staying relaxed.', [['wicket', [3, 4, 4, 5], ['15 m', '20 m', '30 m', '30 m'], 60], ['flying', [2, 3, 4, 5], ['10 m', '15 m', '20 m', '30 m'], [90, 120, 180, 240]]], CORE),
+      start: S('Permulaan', 'Starts', 0, 'Keluar rendah dan cepat bila dengar isyarat.', 'React fast and come out low.', [['falling', 3, '10 m', 45], ['crouch', [4, 5, null, null], ['10 m', '15 m', '', ''], 60], ['blocks', [null, null, 5, 6], ['', '', '20 m', '30 m'], [0, 0, 120, 150]], ['bend', [2, 3, 3, 4], ['30 m', '40 m', '50 m', '60 m'], 90]], CORE),
+      endur: S('Daya tahan pecut', 'Speed endurance', 1, 'Kekalkan bentuk larian sampai garisan.', 'Hold form to the line.', [['strides', [2, 2, 2, 3], '60 m', 60], ['endur', [2, 3, 3, 4], ['50 m', '80 m', '120 m', '150 m'], [120, 180, 300, 360]]], CORE),
+      baton: S('Lari berganti-ganti', 'Relay', 0, 'Pertukaran baton yang lancar.', 'Smooth baton changes.', [['baton', [4, 5, 6, 6], ['10 m', '15 m', '20 m', '20 m'], 60], ['bend', [2, 3, 3, 3], ['30 m', '40 m', '50 m', '60 m'], 90], ['relay', [2, 2, 2, 2], ['40 m', '50 m', '80 m', '100 m'], 180]], UPPER),
+      power: S('Kuasa', 'Power', 1, 'Lonjakan kuat, mendarat lembut.', 'Powerful take-off, soft landing.', [['broad', [2, 3, 3, 4], [4, 5, 5, 5], 60], ['bound', [null, 2, 3, 3], ['', '15 m', '20 m', '30 m'], 90], ['hop', [2, 2, 2, 3], ['5 m', '10 m', '10 m', '15 m'], 60], ['stand10', [3, 3, 4, 4], ['10 m', '15 m', '20 m', '20 m'], 90]], LEGS),
+    },
+    shot: {
+      tech: S('Teknik asas', 'Basic technique', 0, 'Tolak, jangan baling. Urutan kaki dahulu, tangan akhir.', 'Push, do not throw. Legs first, arm last.', [['chestpush', [2, 2, 3, 3], [6, 8, 8, 10], 45], ['grip', [null, 2, 2, 2], [0, 5, 5, 5], 30], ['standput', [null, 3, 4, 4], [0, 4, 5, 5], 60], ['relay', [2, null, null, null], ['30 m', '', '', ''], 90]], CORE),
+      move: S('Gerakan ke depan', 'Moving into the put', 0, 'Sambungkan langkah dengan lontaran tanpa berhenti.', 'Link the step and the put without a pause.', [['chestpush', [3, 2, 2, 2], [6, 6, 8, 8], 45], ['stepput', [null, 4, 3, 3], [0, 4, 5, 5], 60], ['glide', [null, null, 4, 5], [0, 0, 5, 5], 60]], LEGS),
+      power: S('Kuasa badan', 'Body power', 1, 'Kuasa datang dari kaki dan pinggul.', 'Power comes from legs and hips.', [['overback', [2, 3, 3, 4], [4, 5, 6, 6], 60], ['broad', [2, 3, 3, 4], [4, 5, 5, 5], 60], ['stand10', [3, 3, 4, 4], ['10 m', '15 m', '20 m', '20 m'], 60]], UPPER),
+      strength: S('Kekuatan', 'Strength', 1, 'Litar berat badan dengan bentuk yang betul.', 'Bodyweight circuit with good form.', [['squat', [2, 2, 3, 4], [8, 10, 12, 15], 45], ['pushup', [2, 2, 3, 4], [5, 8, 10, 15], 45], ['bear', [2, 2, 3, 3], '10 m', 45], ['bridge', [2, 2, 3, 3], [8, 10, 12, 15], 30]], CORE),
+      full: S('Lontaran penuh', 'Full puts', 1, 'Lontar ikut peraturan dan ukur jarak.', 'Put by the rules and measure.', [['chestpush', [3, 1, 1, 1], [6, 6, 6, 6], 45], ['standput', [null, 1, 1, 1], [0, 4, 4, 4], 60], ['fullput', [null, 3, 4, 4], [0, 3, 4, 5], 120]], CORE),
+    },
+    long: {
+      runup: S('Larian landas', 'Run-up', 0, 'Langkah yang sama setiap kali, tepat di papan.', 'The same steps every time, accurate on the board.', [['strides', [2, 2, 3, 3], ['20 m', '30 m', '40 m', '40 m'], 60], ['runup', [3, 4, 5, 6], ['9 langkah', '11 langkah', '13 langkah', '15 langkah'], 90]], CORE),
+      takeoff: S('Lonjakan', 'Take-off', 1, 'Lutut bebas naik, badan tegak.', 'Drive the free knee, stay tall.', [['highpop', [2, 3, 3, 3], [4, 5, 5, 6], 60], ['poptake', [3, 4, 5, 6], [2, 2, 2, 2], 60]], LEGS),
+      land: S('Terbang dan mendarat', 'Flight and landing', 0, 'Kaki ke depan semasa mendarat, tanpa jatuh ke belakang.', 'Feet forward on landing without falling back.', [['broad', [2, 3, 3, 3], [4, 5, 5, 6], 60], ['landing', [3, 4, 4, 5], [2, 2, 3, 3], 60]], CORE),
+      power: S('Kuasa lompatan', 'Jumping power', 1, 'Tolak kuat dengan setiap kaki.', 'Push hard with each leg.', [['bound', [null, 3, 3, 4], ['', '15 m', '20 m', '30 m'], 90], ['hop', [2, 2, 3, 3], ['5 m', '10 m', '10 m', '15 m'], 60], ['stand10', [3, 4, 5, 5], ['15 m', '20 m', '30 m', '30 m'], 90]], LEGS),
+      full: S('Lompatan penuh', 'Full jumps', 1, 'Gabung semua dan ukur jarak.', 'Put it together and measure.', [['runup', [2, 2, 2, 2], ['9 langkah', '11 langkah', '13 langkah', '15 langkah'], 90], ['fulllong', [3, 4, 5, 6], [1, 1, 1, 1], 150]], CORE),
+      speed: S('Laju untuk lompatan', 'Speed for jumping', 1, 'Lagi laju di papan, lagi jauh lompatan.', 'More speed at the board, longer jumps.', [['stand10', [3, 4, 4, 5], ['15 m', '20 m', '30 m', '30 m'], 90], ['flying', [2, 3, 3, 4], ['10 m', '10 m', '20 m', '20 m'], 120]], CORE),
+    },
+    high: {
+      curve: S('Larian lengkung', 'Curved run-up', 0, 'Condong ke dalam dan laju sampai langkah akhir.', 'Lean in and keep speed to the last step.', [['curve', [3, 4, 5, 6], [2, 2, 2, 2], 60], ['highpop', [2, 2, 3, 3], [4, 5, 5, 5], 60]], CORE),
+      scissors: S('Gaya gunting', 'Scissors', 0, 'Belajar lonjak ke atas, bukan ke depan.', 'Learn to jump up, not forward.', [['curve', [2, 2, 2, 2], [2, 2, 2, 2], 45], ['scissors', [3, 4, 4, 5], [3, 4, 4, 4], 60]], LEGS),
+      flop: S('Gaya Fosbury', 'Fosbury flop', 1, 'Pinggul naik atas palang. Tilam penuh wajib.', 'Hips up over the bar. Full mat required.', [['scissors', [4, 3, 1, 1], [3, 4, 4, 4], 60], ['backover', [null, null, 3, 3], [0, 0, 4, 5], 60], ['flop', [null, null, 4, 5], [0, 0, 2, 3], 90]], CORE),
+      power: S('Kuasa lonjakan', 'Take-off power', 1, 'Satu kaki yang kuat dan pantas.', 'One strong, quick leg.', [['highpop', [2, 3, 3, 4], [4, 5, 5, 5], 60], ['broad', [2, 2, 3, 3], [4, 5, 5, 5], 60], ['hop', [2, 2, 3, 3], ['5 m', '10 m', '10 m', '15 m'], 60]], LEGS),
+      full: S('Melepasi palang', 'Over the bar', 1, 'Naikkan palang sedikit demi sedikit.', 'Raise the bar bit by bit.', [['curve', [2, 2, 2, 2], [2, 2, 2, 2], 45], ['fullhigh', [5, 6, 8, 9], [1, 1, 1, 1], 120]], CORE),
+      speed: S('Laju dan irama', 'Speed and rhythm', 0, 'Langkah akhir lebih cepat daripada yang lain.', 'The last steps are the quickest.', [['stand10', [3, 4, 4, 5], ['10 m', '15 m', '20 m', '20 m'], 75], ['skip', [3, 3, 4, 4], ['20s', '30s', '45s', '60s'], 45]], CORE),
+    },
+    fit: {
+      strength: S('Litar kekuatan', 'Strength circuit', 1, 'Bentuk betul lebih penting daripada jumlah.', 'Good form matters more than the count.', [['squat', [2, 2, 3, 4], [8, 10, 12, 15], 30], ['pushup', [2, 2, 3, 4], [5, 8, 10, 15], 30], ['lunge', [2, 2, 3, 3], [6, 8, 10, 12], 30], ['bear', [2, 2, 3, 3], '10 m', 30], ['burpee', [1, 2, 2, 3], [4, 6, 8, 10], 60]], CORE),
+      cardio: S('Daya tahan', 'Endurance', 1, 'Jantung dan paru-paru lebih kuat.', 'A stronger heart and lungs.', [['easyrun', 'min', [6, 10, 15, 20]], ['skip', [3, 4, 5, 5], ['20s', '30s', '45s', '60s'], 30], ['stepup', [1, 2, 2, 3], ['1 min', '2 min', '3 min', '3 min'], 90]], [['balance', 2, ['10s', '20s', '30s', '30s'], 20], ['bridge', [1, 2, 2, 3], [8, 10, 12, 15], 30]]),
+      agility: S('Ketangkasan', 'Agility', 0, 'Cepat bertindak dan tukar arah.', 'React quickly and change direction.', [['ladder', [3, 4, 4, 5], '10 m', 30], ['shuttle', [2, 3, 4, 5], [1, 1, 1, 1], 75], ['zigzag', [3, 3, 4, 4], '15 m', 45], ['tag', 'min', [6, 6, 6, 6]]], UPPER),
+      flex: S('Teras dan kelenturan', 'Core and flexibility', 0, 'Badan stabil dan sendi bebas bergerak.', 'A stable trunk and mobile joints.', [['plank', [2, 3, 3, 4], ['10s', '20s', '30s', '45s'], 30], ['curlup', [2, 2, 3, 3], [8, 10, 15, 20], 30], ['bridge', [2, 2, 3, 3], [8, 10, 12, 15], 30], ['reach', [2, 3, 3, 4], '20s', 20], ['balance', [2, 2, 3, 3], ['10s', '20s', '30s', '30s'], 15]], [['lunge', [1, 1, 2, 2], [6, 8, 8, 10], 30]]),
+      segak: S('Persediaan SEGAK', 'SEGAK practice', 1, 'Biasakan empat ujian SEGAK dengan cara yang betul.', 'Practise the four SEGAK tests with correct form.', [['stepup', [1, 1, 1, 2], ['1 min', '3 min', '3 min', '3 min'], 120], ['pushup', [2, 2, 2, 3], ['20s', '30s', '45s', '60s'], 60], ['curlup', [2, 2, 2, 3], ['20s', '30s', '45s', '60s'], 60], ['reach', [2, 3, 3, 3], '20s', 20]], [['balance', 2, ['10s', '20s', '30s', '30s'], 20]]),
+      fun: S('Permainan cergas', 'Active games', 0, 'Semua bergerak dan seronok.', 'Everyone moves and has fun.', [['tag', 'min', [6, 8, 8, 8]], ['relay', [3, 3, 4, 4], ['30 m', '40 m', '50 m', '60 m'], 60], ['zigzag', [2, 3, 3, 4], '15 m', 45]], CORE),
+    },
+  };
+  const ORDER = {
+    xc: { base: ['easy', 'hill', 'skill', 'long', 'fartlek'], spec: ['interval', 'easy', 'long', 'skill', 'hill', 'fartlek'], comp: ['pace', 'easy', 'skill'] },
+    foot: { base: ['pass', 'speed', 'shoot', 'dribble', 'match'], spec: ['dribble', 'match', 'defend', 'shoot', 'speed', 'pass'], comp: ['match', 'speed', 'shoot'] },
+    sprint: { base: ['accel', 'start', 'power', 'baton', 'endur'], spec: ['maxv', 'start', 'endur', 'baton', 'accel'], comp: ['maxv', 'start', 'baton'] },
+    shot: { base: ['tech', 'strength', 'move', 'power'], spec: ['move', 'power', 'tech', 'full', 'strength'], comp: ['full', 'tech', 'move'] },
+    long: { base: ['runup', 'power', 'land', 'speed', 'takeoff'], spec: ['takeoff', 'runup', 'full', 'land', 'power'], comp: ['full', 'runup', 'land'] },
+    high: { base: ['curve', 'power', 'scissors'], spec: ['flop', 'speed', 'power', 'curve', 'full', 'scissors'], comp: ['full', 'curve', 'speed'] },
+    fit: { base: ['strength', 'agility', 'cardio', 'flex'], spec: ['cardio', 'flex', 'strength', 'fun', 'segak', 'agility'], comp: ['segak', 'flex', 'agility'] },
+  };
+  const WARM = { default: [['jog', 'min', [3, 4, 5, 6]], ['dynamic', 1, '8'], ['abc', [2, 2, 2, 3], '20 m']], foot: [['ballwarm', 'min', [4, 5, 5, 6]], ['dynamic', 1, '8'], ['ladder', 2, '10 m']], fit: [['tag', 'min', [4, 4, 4, 4]], ['dynamic', 1, '8']] };
+  const COOL = [['walk', 'min', [3, 3, 4, 5]], ['stretch', 1, '20s']];
+  const LIGHT = { name: ['Ringan sebelum pertandingan', 'Light day before competition'], hard: 0, goal: ['Segarkan badan. Periksa kasut, pakaian dan nombor.', 'Freshen up. Check shoes, kit and number.'], main: [['easyrun', 'min', [5, 6, 8, 10]], ['strides', 2, '50 m', 60]], fit: [] };
+
+  const at = (v, level) => (Array.isArray(v) ? v[level] : v);
+  const iso = (ms) => new Date(ms).toISOString().slice(0, 10);
+  const weekday = (d) => (new Date(Date.parse(d)).getUTCDay() + 6) % 7; // 0 = Isnin
+  const monday = (d) => Date.parse(d) - weekday(d) * DAY_MS;
+  const weeksBetween = (a, b) => Math.round((monday(b) - monday(a)) / (7 * DAY_MS));
+
+  /** Fasa dan beban minggu yang mengandungi tarikh itu. */
+  function week(g, d) {
+    const no = weeksBetween(g.start, d);
+    const ahead = g.race && g.race >= d;
+    let phase;
+    if (ahead) {
+      const left = weeksBetween(d, g.race);
+      const total = Math.max(1, weeksBetween(g.start, g.race));
+      phase = left <= 1 ? 'comp' : left <= Math.min(6, Math.ceil(total / 2)) ? 'spec' : 'base';
+    } else phase = g.race && g.race < d ? 'base' : Math.floor(no / 4) % 2 ? 'spec' : 'base';
+    const light = phase !== 'comp' && no % 4 === 3;
+    const load = phase === 'comp' ? 0.6 : light ? 0.7 : 0.85 + 0.1 * (no % 4);
+    return { no, phase, light, load };
+  }
+
+  /** Tujuh hari minggu itu: { date, kind: 'train' | 'rest' | 'race' | 'light', id }. Sama setiap kali dikira. */
+  function days(g, d) {
+    const first = monday(d);
+    const w = week(g, iso(first) < g.start ? g.start : iso(first));
+    const list = Array.from({ length: 7 }, (_, i) => iso(first + i * DAY_MS));
+    const train = g.days.length;
+    let count = Math.max(0, w.no) * train;
+    let lastHard = -2;
+    if (g.days.includes(0) && g.days.includes(6)) lastHard = -1; // Ahad minggu lepas mungkin berat
+    return list.map((date, i) => {
+      if (g.race === date) return { date, kind: 'race' };
+      if (date < g.start) return { date, kind: 'rest', before: true };
+      if (!g.days.includes(i)) return { date, kind: 'rest' };
+      const toRace = g.race ? Math.round((Date.parse(g.race) - Date.parse(date)) / DAY_MS) : 99;
+      const nth = count++;
+      if (toRace === 1) return { date, kind: 'light' };
+      const phase = week(g, date).phase;
+      const order = ORDER[g.sport][phase];
+      const set = SESSIONS[g.sport];
+      const needEasy = lastHard === i - 1 || (toRace > 0 && toRace <= 2);
+      let id = order[nth % order.length];
+      if (needEasy && set[id].hard) id = [1, 2, 3, 4, 5, 6].map((k) => order[(nth + k) % order.length]).find((x) => !set[x].hard) || id;
+      if (set[id].hard) lastHard = i;
+      return { date, kind: 'train', id };
+    });
+  }
+
+  /** Dos satu item untuk umur dan beban itu, atau null kalau tak sesuai untuk umur itu. */
+  function dose([key, sets, reps, rest], level, load) {
+    if (sets === 'min') return { key, minutes: Math.max(3, Math.round(at(reps, level) * load)) };
+    const n = at(sets, level);
+    if (!n) return null;
+    return { key, sets: Math.max(1, Math.round(n * load)), reps: String(at(reps, level)), rest: at(rest, level) || 0 };
+  }
+
+  const SPLIT = { 45: [8, 24, 8, 5], 60: [10, 32, 10, 8], 90: [15, 48, 15, 12] };
+
+  /** Sesi penuh satu hari, sedia untuk dipapar. `swap` ialah sesi pilihan jurulatih. */
+  function session(g, d, swap) {
+    const day = days(g, d).find((x) => x.date === d);
+    const w = week(g, d < g.start ? g.start : d);
+    if (day.kind === 'race' || (day.kind === 'rest' && !swap)) return { ...day, week: w };
+    const src = swap ? SESSIONS[g.sport][swap] : day.kind === 'light' ? LIGHT : SESSIONS[g.sport][day.id];
+    const make = (items, load) => items.map((x) => dose(x, g.level, load)).filter(Boolean);
+    const [a, b, c, e] = SPLIT[g.minutes] || SPLIT[60];
+    const main = make(src.main, day.kind === 'light' && !swap ? 1 : w.load * (g.minutes === 90 ? 1.25 : g.minutes === 45 ? 0.8 : 1));
+    const fit = make(src.fit, w.load).slice(0, g.minutes === 45 ? 2 : 3);
+    return {
+      ...day, kind: swap ? 'train' : day.kind, id: swap || day.id, week: w, name: src.name, goal: src.goal, hard: src.hard,
+      blocks: [
+        [['Pemanasan', 'Warm-up'], a, make(WARM[g.sport] || WARM.default, 1)],
+        [['Latihan utama', 'Main work'], fit.length ? b : b + c, main],
+        ...(fit.length ? [[['Kecergasan', 'Conditioning'], c, fit]] : []),
+        [['Penyejukan', 'Cool-down'], e, make(COOL, 1)],
+      ],
+    };
+  }
+
+  return { LEVELS, MAX_DAYS, SPORTS, PHASES, DRILLS, SESSIONS, ORDER, WARM, COOL, week, days, session, dose, iso, weekday, monday, DAY_MS };
+})();
+</script>
+
+<style>
+  .weekbar { display: grid; grid-template-columns: 36px repeat(7, minmax(0, 1fr)) 36px; gap: 2px; align-items: stretch; margin-top: 12px; }
+  .weekbar button { min-height: 58px; padding: 6px 0; border-radius: 12px; font-size: 12px; line-height: 1.3; color: var(--muted); }
+  .weekbar b { display: block; font-size: 17px; color: var(--text); font-variant-numeric: tabular-nums; }
+  .weekbar i { display: block; width: 6px; height: 6px; margin: 3px auto 0; border-radius: 50%; }
+  .weekbar i.on { background: var(--accent); } .weekbar i.race { background: var(--live); } .weekbar i.ok { width: 14px; border-radius: 3px; background: var(--accent); }
+  .weekbar [aria-pressed=true] { background: var(--accent); color: var(--on-accent); } .weekbar [aria-pressed=true] b { color: inherit; }
+  .weekbar [aria-pressed=true] i.on, .weekbar [aria-pressed=true] i.ok { background: var(--on-accent); }
+  .weekbar .nav { font-size: 24px; color: var(--accent); }
+  .sesi { padding: 16px; }
+  .sesi b { display: block; font-size: 21px; line-height: 1.25; letter-spacing: -.01em; }
+  .sesi p { margin: 6px 0 0; color: var(--muted); font-size: 15px; }
+  .tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+  .tags span { padding: 4px 10px; border-radius: 10px; background: var(--tint); color: var(--accent); font-size: 13px; font-weight: 600; }
+  .drill { border-top: 1px solid var(--line); } .drill:first-of-type { border-top: 0; }
+  .drill button { display: grid; grid-template-columns: minmax(0, 1fr) auto 14px; align-items: center; gap: 10px; width: 100%; min-height: 52px; padding: 8px 14px; text-align: left; }
+  .drill small { display: block; color: var(--muted); font-size: 13px; }
+  .drill strong { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+  .drill em { font-style: normal; color: var(--muted); transition: transform .15s; } .drill [aria-expanded=true] em { transform: rotate(90deg); }
+  .drill p { margin: 0; padding: 0 14px 12px; font-size: 15px; line-height: 1.5; color: var(--muted); }
+  #list .card + .go { margin-top: 14px; }
+  .two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+  .two .go { margin: 0; padding: 0 8px; text-align: center; }
+  .formrow { display: grid; gap: 6px; margin-top: 16px; font-size: 14px; color: var(--muted); }
+  .formrow .field { margin: 0; }
+  .formrow .seg { margin: 0; }
+  .pills { display: flex; flex-wrap: wrap; gap: 8px; }
+  .pills button { min-height: 44px; padding: 0 14px; border-radius: 22px; background: var(--card); box-shadow: var(--shadow); color: var(--text); font-size: 14px; }
+  .pills [aria-pressed=true] { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+  .fill { display: grid; grid-template-columns: minmax(0, 1fr) 130px; align-items: center; gap: 10px; padding: 6px 14px; }
+  .fill .field { margin: 0; text-align: right; }
+  .watch { padding: 20px 0 8px; text-align: center; font-size: clamp(54px, 19vw, 92px); font-weight: 700; line-height: 1.1; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+  .watch.rest { color: var(--live); }
+  .watchnote { text-align: center; color: var(--muted); min-height: 24px; }
+  .taps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+  .taps button { min-height: 62px; padding: 8px; border-radius: 14px; background: var(--card); box-shadow: var(--shadow); font-weight: 600; overflow-wrap: anywhere; }
+  .taps small { display: block; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .taps .in { background: var(--tint); } .taps .in small { color: var(--accent); font-weight: 600; }
+  .spark { display: block; width: 100%; height: auto; }
+  .spark text { font: 11px system-ui, sans-serif; fill: var(--muted); }
+</style>
+<script>
+/** Pengurusan latihan sekolah: kumpulan, pelan harian, atlet, kehadiran, ujian dan pemasa. Disimpan dalam telefon ini sahaja. */
+const TrainView = (() => {
+  const P = TrainPlan;
+  const { card, empty, pair, chips } = BolaView;
+  const T = ([ms, en]) => say(ms, en);
+  const title = (text, small) => { const h = rawEl('h2', '', text); if (small) h.append(rawEl('small', '', ' · ' + small)); return h; };
+  const hint = (ms, en) => rawEl('p', 'hint', say(ms, en));
+  const button = (text, onClick, cls) => { const b = rawEl('button', 'go' + (cls ? ' ' + cls : ''), text); b.onclick = onClick; return b; };
+  const row = (name, small, value, onClick) => {
+    const b = el(onClick ? 'button' : 'div', 'line2 item');
+    const text = rawEl('span', '', name);
+    if (small) text.append(rawEl('small', '', small));
+    b.append(text, rawEl('b', '', value === undefined ? '›' : value));
+    if (onClick) b.onclick = onClick;
+    return b;
+  };
+  const go = (type, extra) => () => openPage({ type, ...extra });
+  const longDate = (d) => format(Date.parse(d), { weekday: 'long', day: 'numeric', month: 'long' });
+  const shortDate = (d) => format(Date.parse(d), { day: 'numeric', month: 'short' });
+  const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+  const addDays = (d, n) => P.iso(Date.parse(d) + n * P.DAY_MS);
+
+  /* ---------- Data ---------- */
+
+  const blank = () => ({ groups: [], kids: [], log: {}, res: [] });
+  const tidy = (x) => ({ ...blank(), ...x });
+  let data = tidy(store.get('train', {}));
+  let chosen = store.get('trainGroup', '');
+  let date = '';
+  const opened = new Set(); // latihan yang dibuka butirannya
+
+  function save() {
+    store.set('train', data);
+    // store.set senyap kalau storan penuh atau disekat, jadi semak semula.
+    if (JSON.stringify(store.get('train', {})) !== JSON.stringify(data)) Play.tell(say('Tak dapat disimpan di telefon ini. Salin data dahulu.', 'Could not save on this phone. Copy your data first.'));
+  }
+  const group = () => data.groups.find((g) => g.id === chosen) || data.groups[0] || null;
+  const choose = (id) => { chosen = id; store.set('trainGroup', id); };
+  const kidsOf = (g) => data.kids.filter((k) => k.groups.includes(g.id)).sort((a, b) => a.name.localeCompare(b.name));
+  const logKey = (g, d) => g.id + '|' + d;
+  const logOf = (g, d) => data.log[logKey(g, d)] || {};
+  function setLog(g, d, change) { data.log[logKey(g, d)] = { ...logOf(g, d), ...change }; save(); }
+  const sessionOf = (g, d) => P.session(g, d, logOf(g, d).swap);
+
+  /* ---------- Ujian ---------- */
+
+  // kunci: [nama, name, unit, 'low' | 'high' ialah lebih baik, masa?]
+  const TESTS = {
+    r30: ['Pecut 30 m', '30 m sprint', 's', 'low', true], r50: ['Pecut 50 m', '50 m sprint', 's', 'low', true], r100: ['100 m', '100 m', 's', 'low', true], r200: ['200 m', '200 m', 's', 'low', true],
+    r600: ['600 m', '600 m', 's', 'low', true], r1000: ['1 km', '1 km', 's', 'low', true], r2400: ['2.4 km', '2.4 km', 's', 'low', true], xc: ['Merentas desa', 'Cross-country', 's', 'low', true],
+    shuttle: ['Ulang-alik 4 × 10 m', '4 × 10 m shuttle', 's', 'low', true], slalom: ['Gelecek slalom', 'Slalom dribble', 's', 'low', true], juggle: ['Timbang bola', 'Ball juggling', 'kali', 'high'],
+    shot: ['Lontar peluru', 'Shot put', 'm', 'high'], ball: ['Baling bola medisin', 'Medicine ball throw', 'm', 'high'], lj: ['Lompat jauh', 'Long jump', 'm', 'high'], broad: ['Lompat jauh berdiri', 'Standing long jump', 'm', 'high'], hj: ['Lompat tinggi', 'High jump', 'm', 'high'],
+    step: ['SEGAK: naik turun bangku (nadi)', 'SEGAK: step test (pulse)', 'bpm', 'low'], push: ['SEGAK: tekan tubi', 'SEGAK: push-ups', 'kali', 'high'], curl: ['SEGAK: ringkuk tubi separa', 'SEGAK: partial curl-ups', 'kali', 'high'], reach: ['SEGAK: jangkauan melunjur', 'SEGAK: sit and reach', 'cm', 'high'],
+  };
+  const FOR = {
+    xc: ['xc', 'r600', 'r1000', 'r2400'], foot: ['r30', 'shuttle', 'slalom', 'juggle', 'r1000'], sprint: ['r30', 'r50', 'r100', 'r200', 'broad'], shot: ['shot', 'ball', 'broad', 'r30'],
+    long: ['lj', 'broad', 'r30', 'r50'], high: ['hj', 'broad', 'r30'], fit: ['step', 'push', 'curl', 'reach', 'r1000', 'shuttle'],
+  };
+  const testsFor = (g) => [...FOR[g.sport], ...Object.keys(TESTS).filter((k) => !FOR[g.sport].includes(k))];
+  const unit = (u) => (u === 'kali' ? say('kali', 'reps') : u);
+
+  /** "4:35.2" atau "12.8" kepada nombor. NaN kalau tak faham. */
+  function parse(key, text) {
+    const t = text.trim().replace(',', '.');
+    if (TESTS[key][4] && /^\d{1,3}:\d{1,2}(\.\d+)?$/.test(t)) { const [m, s] = t.split(':').map(Number); return s < 60 ? m * 60 + s : NaN; }
+    return /^-?\d+(\.\d+)?$/.test(t) && (key === 'reach' || Number(t) > 0) ? Number(t) : NaN;
+  }
+  function show(key, v, bare) {
+    const [, , u, , time] = TESTS[key];
+    if (time && v >= 60) return Math.floor(v / 60) + ':' + (v % 60).toFixed(v % 1 ? 1 : 0).padStart(v % 1 ? 4 : 2, '0');
+    const n = time ? String(Math.round(v * 100) / 100) : u === 'm' ? v.toFixed(2) : String(v);
+    return bare ? n : n + ' ' + unit(u);
+  }
+  const resultsOf = (kid, key) => data.res.filter((r) => r.kid === kid && r.test === key).sort((a, b) => a.date.localeCompare(b.date));
+  const best = (key, list) => (list.length ? list.reduce((a, b) => ((TESTS[key][3] === 'low' ? b.v < a.v : b.v > a.v) ? b : a)) : null);
+  function addResult(kid, test, v, d) {
+    data.res = data.res.filter((r) => !(r.kid === kid && r.test === test && r.date === d)); // satu keputusan sehari bagi setiap ujian
+    data.res.push({ kid, test, v, date: d });
+  }
+
+  /* ---------- Pilih kumpulan ---------- */
+
+  function start() {
+    return [
+      title(say('Mula dengan satu kumpulan', 'Start with one group')),
+      hint('Pilih sukan, umur dan hari latihan. Pelan setiap hari dibuat secara automatik sampai hari pertandingan.', 'Pick the sport, age and training days. A plan for every day is made automatically up to competition day.'),
+      button(say('Buat kumpulan', 'Create a group'), go('tgroup')),
+      title(say('Alat tanpa kumpulan', 'Tools without a group')), tools(),
+    ];
+  }
+  function picker() {
+    const g = group();
+    const box = chips([...data.groups.map((x) => [x.id, x.name]), ['+', say('+ Kumpulan', '+ Group')]], g.id, (id) => { if (id === '+') { openPage({ type: 'tgroup' }); return; } choose(id); render(); }, 'train');
+    return box;
+  }
+  /** Skrin yang perlukan kumpulan. */
+  const withGroup = (view) => () => { const g = group(); return g ? [picker(), ...view(g)] : start(); };
+  const tools = () => card([
+    row(say('Jam randik', 'Stopwatch'), say('Tekan nama bila murid sampai', 'Tap a name as each pupil finishes'), undefined, go('tclock')),
+    row(say('Pemasa selang', 'Interval timer'), say('Kerja dan rehat, dengan bunyi', 'Work and rest, with sound'), undefined, go('ttimer')),
+    row(say('Keselamatan', 'Safety'), say('Cuaca panas, rehat, peralatan', 'Heat, rest, equipment'), undefined, go('tsafe')),
+    row(say('Salin dan pindah data', 'Copy and move data'), say('Simpanan, atau kongsi pelan dengan jurulatih lain', 'Backup, or share a plan with another coach'), undefined, go('tdata')),
+  ]);
+
+  /* ---------- Hari ini ---------- */
+
+  const doseText = (x) => (x.minutes ? x.minutes + ' min' : x.reps === '1' ? x.sets + say(' kali', x.sets === 1 ? ' time' : ' times') : x.sets === 1 ? (/^\d+$/.test(x.reps) ? x.reps + say(' kali', ' reps') : reps(x.reps)) : x.sets + ' × ' + reps(x.reps));
+  const reps = (t) => (settings.lang === 'en' ? t.replace('langkah', 'steps') : t);
+  const restText = (s) => say('rehat ', 'rest ') + (s >= 120 ? (s / 60) + ' min' : s + 's');
+
+  function drillRow(x, id) {
+    const [ms, en, how, howEn, gear, gearEn] = P.DRILLS[x.key];
+    const box = el('div', 'drill');
+    const head = el('button');
+    const name = rawEl('span', '', say(ms, en));
+    if (x.rest) name.append(rawEl('small', '', restText(x.rest)));
+    head.append(name, rawEl('strong', '', x.sets || x.minutes ? doseText(x) : ''), rawEl('em', '', '›'));
+    head.setAttribute('aria-expanded', opened.has(id));
+    head.onclick = () => { if (opened.has(id)) opened.delete(id); else opened.add(id); render(); };
+    box.append(head);
+    if (opened.has(id)) { box.append(rawEl('p', '', say(how, howEn))); if (gear) box.append(rawEl('p', '', say('Alat: ' + gear, 'Equipment: ' + gearEn))); }
+    return box;
+  }
+
+  function weekBar(g) {
+    const list = P.days(g, date);
+    const box = el('div', 'weekbar');
+    const nav = (text, n, label) => { const b = rawEl('button', 'nav', text); b.setAttribute('aria-label', label); b.onclick = () => { date = addDays(date, n); render(); }; return b; };
+    box.append(nav('‹', -7, say('Minggu lepas', 'Previous week')), ...list.map((x) => {
+      const b = rawEl('button', '', format(Date.parse(x.date), { weekday: 'short' }));
+      b.append(rawEl('b', '', String(Number(x.date.slice(8)))), el('i', logOf(g, x.date).done ? 'ok' : x.kind === 'race' ? 'race' : x.kind === 'rest' ? '' : 'on'));
+      b.setAttribute('aria-pressed', x.date === date);
+      b.setAttribute('aria-label', longDate(x.date));
+      b.onclick = () => { date = x.date; render(); };
+      return b;
+    }), nav('›', 7, say('Minggu depan', 'Next week')));
+    return box;
+  }
+
+  function hero(name, text, tags) {
+    const box = el('div', 'card sesi');
+    box.append(rawEl('b', '', name), rawEl('p', '', text));
+    if (tags.length) { const t = el('div', 'tags'); t.append(...tags.map((x) => rawEl('span', '', x))); box.append(t); }
+    return box;
+  }
+
+  function day(g) {
+    if (!date) date = today;
+    const s = sessionOf(g, date);
+    const log = logOf(g, date);
+    const nodes = [weekBar(g), title(date === today ? say('Hari ini', 'Today') : longDate(date), date === today ? longDate(date) : '')];
+    const phase = say('Fasa ', 'Phase: ') + T(P.PHASES[s.week.phase]).toLowerCase();
+    if (s.kind === 'race') {
+      nodes.push(hero(say('Hari pertandingan', 'Competition day'), say('Semoga berjaya! Sarapan 2 hingga 3 jam sebelum acara dan minum air sedikit demi sedikit.', 'Good luck! Eat 2 to 3 hours before the event and sip water.'), [T(P.SPORTS[g.sport])]),
+        title(say('Senarai semak', 'Checklist')), card([['Kasut, pakaian dan nombor', 'Shoes, kit and number'], ['Air, buah dan topi', 'Water, fruit and a cap'], ['Peti pertolongan cemas', 'First aid kit'], ['Panaskan badan 30 minit sebelum acara', 'Warm up 30 minutes before the event'], ['Lapor diri awal di meja urus setia', 'Report early at the desk']].map((x) => row(T(x), '', ''))),
+      button(say('Isi keputusan', 'Enter results'), go('tfill', { test: FOR[g.sport][0], date })));
+    } else if (!s.blocks) {
+      nodes.push(hero(s.before ? say('Belum bermula', 'Not started yet') : say('Hari rehat', 'Rest day'), s.before ? say('Pelan bermula ' + longDate(g.start) + '.', 'The plan starts on ' + longDate(g.start) + '.') : say('Badan jadi kuat semasa rehat. Hari ini tiada latihan berat.', 'The body gets stronger at rest. No hard training today.'), []));
+      if (!s.before) nodes.push(title(say('Boleh buat di rumah', 'At home')), card([['Regangan 10 minit', '10 minutes of stretching'], ['Jalan kaki atau berbasikal santai 20 minit', '20 minutes of easy walking or cycling'], ['Tidur 9 jam dan minum air secukupnya', 'Sleep 9 hours and drink enough water']].map((x) => row(T(x), '', ''))));
+      nodes.push(button(say('Nak berlatih juga hari ini', 'Train today anyway'), go('tswap', { date }), 'quiet'));
+    } else {
+      nodes.push(hero(T(s.name), T(s.goal), [s.hard ? say('Berat', 'Hard') : say('Ringan', 'Easy'), g.minutes + ' min', phase, ...(s.week.light ? [say('Minggu ringan', 'Lighter week')] : [])]));
+      s.blocks.forEach(([name, minutes, items], i) => nodes.push(title(T(name), say('lebih kurang ', 'about ') + minutes + ' min'), card(items.map((x) => drillRow(x, i + x.key)))));
+      const gear = [...new Set(s.blocks.flatMap(([, , items]) => items.map((x) => P.DRILLS[x.key]).filter((x) => x[4]).flatMap((x) => say(x[4], x[5]).split(/, | atau | or /)).map((t) => t.toLowerCase())))];
+      if (gear.length) nodes.push(title(say('Sediakan', 'Get ready')), rawEl('p', 'hint', gear.join(', ')));
+      const two = el('div', 'two');
+      two.append(button(say('Pemasa', 'Timer'), go('ttimer'), 'quiet'), button(say('Jam randik', 'Stopwatch'), go('tclock'), 'quiet'),
+        button(say('Tukar sesi', 'Change session'), go('tswap', { date }), 'quiet'), button(say('Kongsi ↗', 'Share ↗'), () => share(g, s), 'quiet'));
+      nodes.push(two);
+    }
+    if (!s.before) {
+      const kids = kidsOf(g);
+      nodes.push(title(say('Rekod', 'Record')), card([
+        ...(s.blocks ? [row(say('Kehadiran', 'Attendance'), kids.length ? '' : say('Tambah atlet dahulu', 'Add athletes first'), log.here ? log.here.length + '/' + kids.length : '›', go(kids.length ? 'there' : 'tadd', { date }))] : []),
+        row(say('Catatan jurulatih', "Coach's note"), log.note || say('Kecederaan, prestasi, perkara untuk diubah', 'Injuries, performance, things to change'), undefined, go('tnote', { date })),
+      ]));
+      if (s.blocks) nodes.push(button(log.done ? say('✓ Selesai. Tekan untuk batal', '✓ Done. Tap to undo') : say('Tandakan selesai', 'Mark as done'), () => { setLog(g, date, { done: !log.done }); render(); }, log.done ? 'quiet' : ''));
+      nodes.push(hint('Tangguh latihan luar bila suhu melebihi 35°C atau ada kilat. Ubah beban ikut keadaan murid.', 'Postpone outdoor training above 35°C or when there is lightning. Adjust the load to your pupils.'));
+    }
+    return nodes;
+  }
+
+  function planText(g, s) {
+    const lines = ['*' + g.name + '*', longDate(s.date), '', T(s.name) + ' (' + g.minutes + ' min)'];
+    s.blocks.forEach(([name, , items]) => { lines.push('', '*' + T(name) + '*'); items.forEach((x) => lines.push('- ' + T(P.DRILLS[x.key]) + ': ' + doseText(x) + (x.rest ? ', ' + restText(x.rest) : ''))); });
+    return lines.join('\n');
+  }
+  function share(g, s) {
+    const link = outLink('', 'https://wa.me/?text=' + encodeURIComponent(planText(g, s)), '');
+    document.body.append(link);
+    link.click();
+    link.remove();
+  }
+
+  /* ---------- Pelan ---------- */
+
+  function plan(g) {
+    const w = P.week(g, today < g.start ? g.start : today);
+    const first = P.iso(P.monday(today < g.start ? g.start : today));
+    const until = g.race && g.race >= today ? Math.min(20, Math.round((P.monday(g.race) - Date.parse(first)) / (7 * P.DAY_MS)) + 1) : 8;
+    const left = g.race ? Math.round((Date.parse(g.race) - Date.parse(today)) / P.DAY_MS) : -1;
+    const past = Object.entries(data.log).filter(([k, x]) => k.startsWith(g.id + '|') && x.done).length;
+    const nodes = [hero(left > 0 ? left + say(' hari ke pertandingan', left === 1 ? ' day to competition' : ' days to competition') : left === 0 ? say('Pertandingan hari ini', 'Competition today') : g.name,
+      T(P.SPORTS[g.sport]) + ' · ' + T(P.LEVELS[g.level]) + (left > 0 ? ' · ' + longDate(g.race) : ''), [say('Minggu ', 'Week ') + (Math.max(0, w.no) + 1), T(P.PHASES[w.phase]), past + say(' sesi selesai', ' sessions done')])];
+    if (g.race && left < 0) nodes.push(hint('Tarikh pertandingan dah lepas. Ubah kumpulan untuk letak tarikh baru.', 'The competition date has passed. Edit the group to set a new one.'));
+    nodes.push(button(say('Ubah kumpulan', 'Edit group'), go('tgroup', { id: g.id }), 'quiet'));
+    for (let i = 0; i < until; i++) {
+      const d = addDays(first, i * 7);
+      const info = P.week(g, d < g.start ? g.start : d);
+      const list = P.days(g, d).filter((x) => x.kind !== 'rest' || logOf(g, x.date).swap);
+      if (!list.length) continue;
+      nodes.push(title(say('Minggu ', 'Week ') + (info.no + 1), T(P.PHASES[info.phase]).toLowerCase() + (info.light ? say(', ringan', ', lighter') : '')), card(list.map((x) => {
+        const s = sessionOf(g, x.date);
+        return row(x.kind === 'race' ? say('Pertandingan', 'Competition') : T(s.name), longDate(x.date), logOf(g, x.date).done ? '✓' : undefined, () => { date = x.date; openTab('train', 'tday'); });
+      })));
+    }
+    nodes.push(hint('Setiap minggu ke-4 lebih ringan. Beban dikurangkan pada dua minggu terakhir sebelum pertandingan.', 'Every 4th week is lighter. The load drops in the last two weeks before competition.'));
+    return nodes;
+  }
+
+  /* ---------- Atlet ---------- */
+
+  function sessionsHeld(g) { return Object.entries(data.log).filter(([k, x]) => k.startsWith(g.id + '|') && x.here); }
+  function attendance(g, kid) { const held = sessionsHeld(g); return held.length ? Math.round(held.filter(([, x]) => x.here.includes(kid)).length / held.length * 100) + '%' : '-'; }
+
+  function squad(g) {
+    const kids = kidsOf(g);
+    return [
+      button(say('Tambah atlet', 'Add athletes'), go('tadd')),
+      ...(kids.length ? [title(say('Atlet', 'Athletes'), String(kids.length)), card(kids.map((k) => {
+        const main = FOR[g.sport][0];
+        const b = best(main, resultsOf(k.id, main));
+        return row(k.name, T(TESTS[main]) + ': ' + (b ? show(main, b.v) : '-'), attendance(g, k.id), go('tkid', { kid: k.id }));
+      })), hint('Peratus di kanan ialah kehadiran.', 'The percentage on the right is attendance.')] : [empty(say('Belum ada atlet.', 'No athletes yet.'))]),
+      hint('Nama disimpan dalam telefon ini sahaja dan tidak dihantar ke mana-mana. Guna nama panggilan.', 'Names stay on this phone and are not sent anywhere. Use nicknames.'),
+    ];
+  }
+
+  function add(page) {
+    const g = group();
+    if (!g) return start();
+    if (page.nodes) return page.nodes;
+    const box = el('textarea', 'box');
+    box.placeholder = say('Satu nama setiap baris', 'One name per line');
+    box.setAttribute('aria-label', box.placeholder);
+    const others = data.kids.filter((k) => !k.groups.includes(g.id));
+    const taken = new Set();
+    const list = el('div', 'pills');
+    others.forEach((k) => { const b = rawEl('button', '', k.name); b.setAttribute('aria-pressed', false); b.onclick = () => { if (taken.has(k.id)) taken.delete(k.id); else taken.add(k.id); b.setAttribute('aria-pressed', taken.has(k.id)); }; list.append(b); });
+    page.nodes = [title(say('Tambah atlet', 'Add athletes'), g.name), box,
+      ...(others.length ? [title(say('Ambil dari kumpulan lain', 'Take from another group')), list] : []),
+      button(say('Simpan', 'Save'), () => {
+        const have = new Set(kidsOf(g).map((k) => k.name.toLowerCase()));
+        box.value.split('\n').map((t) => t.trim().slice(0, 40)).filter(Boolean).forEach((name) => { if (have.has(name.toLowerCase())) return; have.add(name.toLowerCase()); data.kids.push({ id: newId(), name, groups: [g.id] }); });
+        data.kids.forEach((k) => { if (taken.has(k.id)) k.groups.push(g.id); });
+        save();
+        back();
+      })];
+    return page.nodes;
+  }
+  const back = () => $('back').click();
+
+  /** Butang yang perlu ditekan dua kali. */
+  function danger(text, sure, act) { const b = button(text, () => { if (b.dataset.sure) act(); else { b.dataset.sure = 1; b.textContent = sure; } }, 'quiet'); return b; }
+
+  function kidPage(page) {
+    const g = group();
+    const k = data.kids.find((x) => x.id === page.kid);
+    if (!k || !g) return [empty(say('Atlet ini dah dibuang.', 'This athlete was removed.'))];
+    const mine = Object.keys(TESTS).map((key) => [key, resultsOf(k.id, key)]).filter(([, list]) => list.length);
+    page.drop = page.drop || danger(say('Buang dari kumpulan ini', 'Remove from this group'), say('Tekan sekali lagi untuk buang', 'Tap again to remove'), () => {
+      k.groups = k.groups.filter((x) => x !== g.id);
+      if (!k.groups.length) { data.kids = data.kids.filter((x) => x !== k); data.res = data.res.filter((r) => r.kid !== k.id); }
+      save();
+      back();
+    });
+    return [title(k.name), card([pair(say('Kumpulan', 'Groups'), data.groups.filter((x) => k.groups.includes(x.id)).map((x) => x.name).join(', ')), pair(say('Kehadiran', 'Attendance'), attendance(g, k.id))]),
+      ...(mine.length ? mine.flatMap(([key, list]) => [title(T(TESTS[key])), progress(key, list)]) : [empty(say('Belum ada keputusan ujian.', 'No test results yet.'))]),
+      page.drop, ...(k.groups.length === 1 ? [hint('Atlet ini tiada dalam kumpulan lain, jadi semua keputusannya turut dipadam.', 'This athlete is in no other group, so all their results are deleted too.')] : [])];
+  }
+
+  function progress(key, list) {
+    const b = best(key, list);
+    const last = list[list.length - 1];
+    const box = card([pair(say('Terbaik', 'Best'), show(key, b.v) + ' · ' + shortDate(b.date)), pair(say('Terkini', 'Latest'), show(key, last.v) + ' · ' + shortDate(last.date))]);
+    if (list.length < 2) return box;
+    const few = list.slice(-10);
+    const [lo, hi] = [Math.min(...few.map((r) => r.v)), Math.max(...few.map((r) => r.v))];
+    const x = (i) => 24 + i * (272 / (few.length - 1));
+    const y = (v) => (hi === lo ? 45 : 22 + (hi - v) / (hi - lo) * 46);
+    const svg = few.map((r, i) => `<circle cx="${x(i)}" cy="${y(r.v)}" r="4" fill="var(--accent)"/>`).join('');
+    const wrap = el('div', 'item');
+    wrap.innerHTML = `<svg class="spark" viewBox="0 0 320 96" role="img"><polyline fill="none" stroke="var(--accent)" stroke-width="2" points="${few.map((r, i) => x(i) + ',' + y(r.v)).join(' ')}"/>${svg}<text x="24" y="90">${shortDate(few[0].date)}</text><text x="296" y="90" text-anchor="end">${shortDate(last.date)}</text><text x="24" y="12">${TESTS[key][3] === 'low' ? say('Lagi rendah lagi baik', 'Lower is better') : say('Lagi tinggi lagi baik', 'Higher is better')}</text></svg>`;
+    wrap.firstChild.setAttribute('aria-label', few.map((r) => shortDate(r.date) + ' ' + show(key, r.v)).join(', '));
+    box.append(wrap);
+    return box;
+  }
+
+  /* ---------- Ujian ---------- */
+
+  let test = '';
+  function tests(g) {
+    const list = testsFor(g);
+    if (!list.includes(test) || (test && tests.sport !== g.sport)) test = list[0];
+    tests.sport = g.sport;
+    const kids = kidsOf(g);
+    const low = TESTS[test][3] === 'low';
+    const rows = kids.map((k) => { const r = resultsOf(k.id, test); return { k, r, b: best(test, r), last: r[r.length - 1] }; }).filter((x) => x.b).sort((a, b) => (low ? a.b.v - b.b.v : b.b.v - a.b.v));
+    return [
+      chips(list.map((k) => [k, T(TESTS[k])]), test, (v) => { test = v; render(); }, 'traintest'),
+      button(say('Isi keputusan', 'Enter results'), go(kids.length ? 'tfill' : 'tadd', { test, date: today })),
+      ...(TESTS[test][4] ? [button(say('Guna jam randik', 'Use the stopwatch'), go('tclock', { test }), 'quiet')] : []),
+      ...(rows.length ? [title(say('Kedudukan kumpulan', 'Group ranking'), say('ikut rekod terbaik', 'by personal best')), card(rows.map((x, i) => {
+        const gain = x.r.length > 1 ? (x.last.v - x.r[0].v) * (low ? -1 : 1) : 0;
+        const diff = Math.abs(Math.round((x.last.v - x.r[0].v) * 100) / 100);
+        return row(i + 1 + '. ' + x.k.name, say('Terkini ', 'Latest ') + show(test, x.last.v) + (x.r.length > 1 ? ' · ' + (gain > 0 ? say('maju ', 'better by ') : gain < 0 ? say('turun ', 'worse by ') : say('sama', 'same')) + (gain ? diff + ' ' + unit(TESTS[test][2]) : '') : ''), show(test, x.b.v, true), go('tkid', { kid: x.k.id }));
+      }))] : [empty(say('Belum ada keputusan untuk ujian ini.', 'No results for this test yet.'))]),
+      ...(['step', 'push', 'curl', 'reach'].includes(test) ? [hint('SEGAK untuk murid 10 hingga 17 tahun. Skor rasmi ikut jadual umur dan jantina dalam panduan KPM, jadi apps ini simpan bacaan sahaja.', 'SEGAK is for pupils aged 10 to 17. Official scores depend on the age and sex tables in the ministry guide, so this app only keeps the readings.')] : []),
+      ...(test === 'shot' ? [hint('Guna berat peluru yang sama setiap kali diuji, dan tulis beratnya dalam catatan.', 'Use the same shot weight for every test, and write the weight in the note.')] : []),
+    ];
+  }
+
+  function fill(page) {
+    const g = group();
+    if (!g) return start();
+    if (page.nodes) return page.nodes;
+    const kids = kidsOf(g);
+    if (!kids.length) return [empty(say('Tambah atlet dahulu.', 'Add athletes first.'))];
+    const when = el('input', 'field');
+    when.type = 'date'; when.value = page.date; when.max = today; when.setAttribute('aria-label', say('Tarikh ujian', 'Test date'));
+    const wrong = rawEl('p', 'hint down', '');
+    wrong.setAttribute('role', 'status');
+    const inputs = kids.map((k) => {
+      const i = el('input', 'field');
+      i.inputMode = TESTS[page.test][4] ? 'text' : 'decimal';
+      i.placeholder = TESTS[page.test][4] ? '12.5 / 4:35' : unit(TESTS[page.test][2]);
+      i.setAttribute('aria-label', k.name);
+      const line = el('label', 'fill item');
+      line.append(rawEl('span', '', k.name), i);
+      return [k, i, line];
+    });
+    page.nodes = [title(T(TESTS[page.test])), formRow(say('Tarikh', 'Date'), when),
+      hint(...(TESTS[page.test][4] ? ['Tulis saat (12.5) atau minit:saat (4:35). Kosongkan kalau tak hadir.', 'Write seconds (12.5) or minutes:seconds (4:35). Leave blank if absent.'] : ['Kosongkan kalau tak hadir.', 'Leave blank if absent.'])),
+      card(inputs.map((x) => x[2])), wrong,
+      button(say('Simpan', 'Save'), () => {
+        const typed = inputs.filter(([, i]) => i.value.trim());
+        const bad = typed.filter(([, i]) => Number.isNaN(parse(page.test, i.value)));
+        if (bad.length) { wrong.textContent = say('Semak nombor untuk: ', 'Check the number for: ') + bad.map(([k]) => k.name).join(', '); return; }
+        typed.forEach(([k, i]) => addResult(k.id, page.test, parse(page.test, i.value), when.value || today));
+        save();
+        back();
+      })];
+    return page.nodes;
+  }
+
+  /* ---------- Kehadiran, catatan, tukar sesi ---------- */
+
+  function there(page) {
+    const g = group();
+    const kids = kidsOf(g);
+    const here = new Set(logOf(g, page.date).here || []);
+    const set = (ids) => { setLog(g, page.date, { here: ids }); render(); };
+    return [title(say('Kehadiran', 'Attendance'), here.size + '/' + kids.length), button(here.size === kids.length ? say('Kosongkan', 'Clear') : say('Semua hadir', 'Everyone is here'), () => set(here.size === kids.length ? [] : kids.map((k) => k.id)), 'quiet'),
+      card(kids.map((k) => {
+        const box = el('label', 'switch item');
+        const input = el('input');
+        input.type = 'checkbox'; input.checked = here.has(k.id);
+        input.onchange = () => { if (input.checked) here.add(k.id); else here.delete(k.id); set([...here]); };
+        box.append(rawEl('span', '', k.name), input);
+        return box;
+      }))];
+  }
+
+  function notePage(page) {
+    if (page.nodes) return page.nodes;
+    const g = group();
+    const box = el('textarea', 'box');
+    box.value = logOf(g, page.date).note || '';
+    box.setAttribute('aria-label', say('Catatan', 'Note'));
+    page.nodes = [title(say('Catatan jurulatih', "Coach's note"), shortDate(page.date)), box, button(say('Simpan', 'Save'), () => { setLog(g, page.date, { note: box.value.trim().slice(0, 1000) }); back(); })];
+    return page.nodes;
+  }
+
+  function swapPage(page) {
+    const g = group();
+    const now = sessionOf(g, page.date);
+    const pick = (id) => () => { setLog(g, page.date, { swap: id, done: false }); back(); };
+    return [title(say('Tukar sesi', 'Change session'), shortDate(page.date)),
+      ...(logOf(g, page.date).swap ? [button(say('Kembali kepada pelan asal', 'Back to the original plan'), pick(''), 'quiet')] : []),
+      card(Object.entries(P.SESSIONS[g.sport]).map(([id, s]) => row(T(s.name), (s.hard ? say('Berat', 'Hard') : say('Ringan', 'Easy')) + ' · ' + T(s.goal), now.id === id ? '✓' : undefined, pick(id)))),
+      hint('Elakkan sesi berat dua hari berturut-turut.', 'Avoid hard sessions two days in a row.')];
+  }
+
+  /* ---------- Buat atau ubah kumpulan ---------- */
+
+  function formRow(label, control) { const box = el('div', 'formrow'); box.append(rawEl('span', '', label), control); return box; }
+
+  function groupPage(page) {
+    if (page.nodes) return page.nodes;
+    const old = data.groups.find((g) => g.id === page.id);
+    const f = old ? { ...old, days: [...old.days] } : { id: newId(), sport: 'xc', level: 1, days: [0, 2, 4], start: today, race: '', minutes: 60, name: '' };
+    const input = (type, key) => { const i = el('input', 'field'); i.type = type; i.value = f[key]; i.oninput = () => { f[key] = i.value; }; return i; };
+    const name = input('text', 'name');
+    name.maxLength = 30;
+    const auto = () => T(P.SPORTS[f.sport]) + ' ' + ['7–9', '10–12', '13–15', '16–17'][f.level];
+    const wrong = rawEl('p', 'hint down', '');
+    wrong.setAttribute('role', 'status');
+    const pills = (options, isOn, pick) => { const box = el('div', 'pills'); const draw = () => box.replaceChildren(...options.map(([v, label]) => { const b = rawEl('button', '', label); b.setAttribute('aria-pressed', isOn(v)); b.onclick = () => { pick(v); redraw.forEach((x) => x()); }; return b; })); redraw.push(draw); draw(); return box; };
+    const redraw = [() => { name.placeholder = auto(); }];
+    const most = rawEl('p', 'hint', '');
+    redraw.push(() => { most.textContent = say('Paling banyak ', 'At most ') + P.MAX_DAYS[f.level] + say(' hari untuk umur ini, supaya badan sempat pulih.', ' days for this age, so the body can recover.'); });
+    redraw[0](); redraw[1]();
+    const dayNames = Array.from({ length: 7 }, (_, i) => [i, format(Date.UTC(2024, 0, 1 + i), { weekday: 'short' })]); // 1 Jan 2024 ialah Isnin
+    page.nodes = [
+      title(old ? say('Ubah kumpulan', 'Edit group') : say('Kumpulan baru', 'New group')),
+      formRow(say('Sukan', 'Sport'), pills(Object.entries(P.SPORTS).map(([k, v]) => [k, T(v)]), (v) => f.sport === v, (v) => { f.sport = v; })),
+      formRow(say('Umur', 'Age'), pills(P.LEVELS.map((v, i) => [i, T(v)]), (v) => f.level === v, (v) => { f.level = v; f.days = f.days.slice(0, P.MAX_DAYS[v]); })),
+      formRow(say('Hari latihan', 'Training days'), pills(dayNames, (v) => f.days.includes(v), (v) => {
+        wrong.textContent = '';
+        if (f.days.includes(v)) f.days = f.days.filter((x) => x !== v);
+        else if (f.days.length < P.MAX_DAYS[f.level]) f.days = [...f.days, v].sort();
+        else wrong.textContent = say('Dah cukup hari. Buang satu dahulu.', 'That is enough days. Remove one first.');
+      })), most,
+      formRow(say('Masa setiap sesi', 'Time per session'), pills([[45, '45 min'], [60, '60 min'], [90, '90 min']], (v) => f.minutes === v, (v) => { f.minutes = v; })),
+      formRow(say('Tarikh mula', 'Start date'), input('date', 'start')),
+      formRow(say('Tarikh pertandingan (kalau ada)', 'Competition date (if any)'), input('date', 'race')),
+      formRow(say('Nama kumpulan', 'Group name'), name), wrong,
+      button(say('Simpan dan buat pelan', 'Save and make the plan'), () => {
+        if (!f.days.length) { wrong.textContent = say('Pilih sekurang-kurangnya satu hari latihan.', 'Pick at least one training day.'); return; }
+        if (!f.start) { wrong.textContent = say('Isi tarikh mula.', 'Set a start date.'); return; }
+        if (f.race && f.race <= f.start) { wrong.textContent = say('Tarikh pertandingan mesti selepas tarikh mula.', 'The competition must be after the start date.'); return; }
+        f.name = f.name.trim() || auto();
+        // Sesi yang ditukar ikut sukan lama tak wujud dalam sukan baru.
+        if (old && old.sport !== f.sport) Object.keys(data.log).filter((k) => k.startsWith(f.id + '|')).forEach((k) => { delete data.log[k].swap; });
+        data.groups = old ? data.groups.map((g) => (g.id === f.id ? f : g)) : [...data.groups, f];
+        choose(f.id);
+        save();
+        date = today;
+        if (old) back(); else openTab('train', 'tday');
+      }),
+      ...(old ? [danger(say('Padam kumpulan', 'Delete group'), say('Tekan sekali lagi. Pelan dan kehadiran akan hilang', 'Tap again. The plan and attendance will be lost'), () => {
+        data.groups = data.groups.filter((g) => g.id !== f.id);
+        Object.keys(data.log).filter((k) => k.startsWith(f.id + '|')).forEach((k) => delete data.log[k]);
+        data.kids.forEach((k) => { k.groups = k.groups.filter((x) => x !== f.id); });
+        save();
+        openTab('train', 'tday');
+      })] : []),
+    ];
+    return page.nodes;
+  }
+
+  /* ---------- Latih tubi ---------- */
+
+  let shelf = 'xc';
+  function library() {
+    const keys = (items) => items.map((x) => x[0]);
+    const list = [...new Set(Object.values(P.SESSIONS[shelf]).flatMap((s) => keys([...s.main, ...s.fit])))];
+    const extra = [...new Set(keys([...(P.WARM[shelf] || P.WARM.default), ...P.COOL]))];
+    const rows = (ks) => card(ks.map((key) => drillRow({ key }, 'lib' + key)));
+    return [chips(Object.entries(P.SPORTS).map(([k, v]) => [k, T(v)]), shelf, (v) => { shelf = v; render(); }, 'trainlib'),
+      title(say('Latihan', 'Drills'), say('tekan untuk cara', 'tap for how to')), rows(list), title(say('Pemanasan dan penyejukan', 'Warm-up and cool-down')), rows(extra), title(say('Alat', 'Tools')), tools()];
+  }
+
+  function safety() {
+    const list = (items) => { const ul = el('ul', 'facts'); ul.append(...items.map((x) => rawEl('li', '', T(x)))); return card([ul]); };
+    return [
+      title(say('Cuaca', 'Weather')), list([['Tangguh latihan luar bila suhu melebihi 35°C. Ini arahan KPM pada 2026.', 'Postpone outdoor training above 35°C. This is a 2026 Education Ministry instruction.'], ['Berlatih awal pagi atau lewat petang. Rehat air setiap 15 hingga 20 minit.', 'Train early morning or late afternoon. Water break every 15 to 20 minutes.'], ['Ada kilat atau guruh: masuk bangunan dan tunggu 30 minit selepas guruh terakhir.', 'Lightning or thunder: go indoors and wait 30 minutes after the last thunder.']]),
+      title(say('Beban latihan', 'Training load')), list([['Sekurang-kurangnya sehari rehat penuh seminggu.', 'At least one full rest day a week.'], ['Tambah jarak atau masa lebih kurang 10 peratus seminggu sahaja.', 'Add only about 10 percent distance or time a week.'], ['Jumlah jam latihan seminggu jangan lebih daripada umur murid. Kira sekali latihan sukan lain.', 'Weekly training hours should not exceed the pupil’s age. Count their other sports too.'], ['Sakit tajam, pening atau sesak nafas: berhenti terus dan dapatkan bantuan.', 'Sharp pain, dizziness or trouble breathing: stop at once and get help.']]),
+      title(say('Ikut acara', 'By event')), list([['Lontar peluru: semua berdiri di belakang garisan, ambil peluru serentak bila disuruh.', 'Shot put: everyone stays behind the line and collects together when told.'], ['Lompat tinggi: gaya Fosbury hanya dengan tilam penuh dan jurulatih. Murid rendah guna gaya gunting.', 'High jump: flop only with a full mat and a coach. Primary pupils use the scissors.'], ['Lompat jauh: gembur pasir dan buang batu sebelum mula.', 'Long jump: rake the sand and remove stones first.'], ['Bola sepak: latihan menanduk tak dimasukkan dalam pelan. FA England tak benarkan latihan menanduk di peringkat sekolah rendah.', 'Football: heading is not in the plans. The English FA advises no heading training at primary age.'], ['Merentas desa: semak laluan, letak orang di selekoh dan lintasan jalan.', 'Cross-country: check the route, place people at bends and road crossings.']]),
+      title(say('Peralatan pertandingan', 'Competition equipment')), list([['Jarak merentas desa MSSM 2026: 4 km bawah 12, 6 km bawah 15 dan 8 km bawah 18 tahun.', 'MSSM 2026 cross-country: 4 km under 12, 6 km under 15 and 8 km under 18.'], ['Berat peluru berbeza ikut umur, jantina dan tahun. Semak pekeliling MSSM terkini sebelum beli atau bertanding.', 'Shot weights differ by age, sex and year. Check the latest MSSM circular before buying or competing.']]),
+      hint('Pelan ini panduan umum, bukan nasihat perubatan. Murid yang ada masalah kesihatan perlu kebenaran doktor.', 'These plans are general guidance, not medical advice. Pupils with health conditions need a doctor’s clearance.'),
+      outLink('credit', 'https://berita.rtm.gov.my/arena/senarai-berita-arena/senarai-artikel/selangor-juara-keseluruhan-merentas-desa-mssm-2026/', say('Sumber jarak: RTM', 'Distance source: RTM')),
+      outLink('credit', 'https://www.utusan.com.my/terkini/2026/03/aktiviti-luar-sekolah-ditangguh-jika-suhu-lebih-35c/', say('Sumber suhu: Utusan Malaysia', 'Heat source: Utusan Malaysia')),
+      outLink('credit', 'https://www.healthychildren.org/English/health-issues/injuries-emergencies/sports-injuries/Pages/Preventing-Overuse-Injuries.aspx', say('Sumber beban: American Academy of Pediatrics', 'Load source: American Academy of Pediatrics')),
+      outLink('credit', 'https://www.thefa.com/bootroom/about/news/the-fa-announce-updated-heading-guidance', say('Sumber menanduk: The FA', 'Heading source: The FA')),
+    ];
+  }
+
+  /* ---------- Jam randik ---------- */
+
+  const clockOf = (ms) => { const t = Math.floor(ms / 100); const m = Math.floor(t / 600); return m + ':' + String(Math.floor(t / 10) % 60).padStart(2, '0') + '.' + t % 10; };
+  const run = { from: 0, held: 0, marks: {}, test: '' }; // kekal walaupun skrin ditutup
+  const elapsed = () => run.held + (run.from ? Date.now() - run.from : 0);
+
+  function stopwatch(page) {
+    if (page.nodes) return page.nodes;
+    const g = group();
+    const timed = (g ? testsFor(g) : Object.keys(TESTS)).filter((k) => TESTS[k][4]);
+    if (page.test && !elapsed()) run.test = page.test;
+    if (!timed.includes(run.test)) run.test = timed[0];
+    const face = rawEl('div', 'watch', clockOf(elapsed()));
+    const main = button('', () => { if (run.from) { run.held = elapsed(); run.from = 0; } else run.from = Date.now(); label(); });
+    const reset = button(say('Kosongkan', 'Reset'), () => { run.from = 0; run.held = 0; run.marks = {}; label(); }, 'quiet');
+    const kids = g ? kidsOf(g) : [];
+    const taps = el('div', 'taps');
+    const saveIt = button(say('Simpan keputusan', 'Save results'), () => {
+      const got = Object.entries(run.marks);
+      if (!got.length) { Play.tell(say('Belum ada masa direkod.', 'No times recorded yet.')); return; }
+      got.forEach(([kid, ms]) => addResult(kid, run.test, Math.floor(ms / 100) / 10, today));
+      save();
+      test = run.test; tests.sport = g.sport;
+      run.from = 0; run.held = 0; run.marks = {};
+      Play.tell(got.length + say(' masa disimpan dalam Ujian.', ' times saved in Tests.'));
+      back();
+    });
+    function label() {
+      main.textContent = run.from ? say('Berhenti', 'Stop') : elapsed() ? say('Sambung', 'Resume') : say('Mula', 'Start');
+      face.textContent = clockOf(elapsed());
+      const order = Object.entries(run.marks).sort((a, b) => a[1] - b[1]).map(([k]) => k);
+      taps.replaceChildren(...kids.map((k) => {
+        const ms = run.marks[k.id];
+        const b = rawEl('button', ms ? 'in' : '', k.name);
+        b.append(rawEl('small', '', ms ? order.indexOf(k.id) + 1 + ' · ' + clockOf(ms) : say('belum sampai', 'not in yet')));
+        b.onclick = () => { if (ms) delete run.marks[k.id]; else if (elapsed()) run.marks[k.id] = elapsed(); label(); };
+        return b;
+      }));
+    }
+    const two = el('div', 'two');
+    two.append(main, reset);
+    const select = el('select', 'field');
+    timed.forEach((k) => { const o = rawEl('option', '', T(TESTS[k])); o.value = k; select.append(o); });
+    select.value = run.test;
+    select.onchange = () => { run.test = select.value; };
+    label();
+    page.nodes = [face, two, ...(kids.length ? [formRow(say('Simpan sebagai', 'Save as'), select), title(say('Tekan bila sampai', 'Tap as they finish'), say('tekan semula untuk batal', 'tap again to undo')), taps, saveIt] : [hint('Tambah atlet dalam tab Atlet untuk rekod masa setiap orang.', 'Add athletes in the Athletes tab to record a time for each one.')])];
+    const tick = setInterval(() => { if (!pages.includes(page)) { clearInterval(tick); return; } if (run.from) face.textContent = clockOf(elapsed()); }, 100);
+    return page.nodes;
+  }
+
+  /* ---------- Pemasa selang ---------- */
+
+  let audio = null;
+  function beep(high, long) {
+    try {
+      audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+      audio.resume();
+      const o = audio.createOscillator();
+      const v = audio.createGain();
+      o.frequency.value = high ? 1046 : 660;
+      v.gain.setValueAtTime(0.25, audio.currentTime);
+      v.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + (long ? 0.7 : 0.18));
+      o.connect(v).connect(audio.destination);
+      o.start();
+      o.stop(audio.currentTime + (long ? 0.7 : 0.18));
+    } catch (err) { console.warn('bunyi', err); }
+  }
+  /** Keadaan pemasa selepas `t` saat: 5 saat sedia, kemudian kerja dan rehat bergilir. Rehat terakhir tiada. */
+  function phaseAt(t, { work, rest, sets }) {
+    if (t < 5) return { name: 'ready', left: 5 - t, set: 1 };
+    const u = t - 5;
+    const lap = work + rest;
+    if (u >= lap * sets - rest) return { name: 'end', left: 0, set: sets };
+    const inLap = u % lap;
+    const set = Math.floor(u / lap) + 1;
+    return inLap < work ? { name: 'work', left: work - inLap, set } : { name: 'rest', left: lap - inLap, set };
+  }
+
+  const cycle = { work: 30, rest: 30, sets: 6, ...store.get('cycle', {}) };
+  function intervals(page) {
+    if (page.nodes) return page.nodes;
+    const face = rawEl('div', 'watch', '');
+    const note = rawEl('div', 'watchnote', '');
+    note.setAttribute('role', 'status');
+    let from = 0;
+    let last = '';
+    const NAMES = { ready: say('Sedia', 'Ready'), work: say('Kerja', 'Work'), rest: say('Rehat', 'Rest'), end: say('Siap!', 'Done!') };
+    const main = button('', () => { from = from ? 0 : Date.now(); last = ''; if (from) beep(false); draw(); });
+    function draw() {
+      main.textContent = from ? say('Berhenti', 'Stop') : say('Mula', 'Start');
+      if (!from) { face.className = 'watch'; face.textContent = cycle.work + 's'; note.textContent = cycle.sets + ' × ' + cycle.work + 's, ' + restText(cycle.rest); return; }
+      const s = phaseAt((Date.now() - from) / 1000, cycle);
+      const left = Math.ceil(s.left);
+      const key = s.name + s.set + ':' + left;
+      if (key === last) return;
+      const changed = !last.startsWith(s.name + s.set + ':');
+      last = key;
+      if (changed && s.name !== 'ready') beep(s.name === 'work', true); else if (left <= 3 && left > 0) beep(false);
+      face.className = 'watch' + (s.name === 'rest' ? ' rest' : '');
+      face.textContent = s.name === 'end' ? '✓' : String(left);
+      if (changed) note.textContent = NAMES[s.name] + (s.name === 'end' ? '' : ' · ' + s.set + '/' + cycle.sets);
+      if (s.name === 'end') { from = 0; main.textContent = say('Mula semula', 'Start again'); }
+    }
+    const step = (key, by, min, max) => {
+      const box = el('div', 'step');
+      const value = rawEl('b', '', String(cycle[key]));
+      const change = (n) => () => { cycle[key] = Math.min(max, Math.max(min, cycle[key] + n)); value.textContent = cycle[key]; store.set('cycle', cycle); if (!from) draw(); };
+      const minus = rawEl('button', '', '−'); minus.onclick = change(-by); minus.setAttribute('aria-label', say('Kurang', 'Less'));
+      const plus = rawEl('button', '', '+'); plus.onclick = change(by); plus.setAttribute('aria-label', say('Tambah', 'More'));
+      box.style.gridTemplateColumns = '44px 52px 44px';
+      box.append(minus, value, plus);
+      return box;
+    };
+    const line = (text, control) => { const r = el('div', 'line2 item'); r.append(rawEl('span', '', text), control); return r; };
+    draw();
+    page.nodes = [face, note, main, card([line(say('Kerja (saat)', 'Work (seconds)'), step('work', 5, 5, 600)), line(say('Rehat (saat)', 'Rest (seconds)'), step('rest', 5, 5, 600)), line('Set', step('sets', 1, 1, 50))]),
+      hint('Biarkan skrin ini terbuka supaya bunyi keluar.', 'Keep this screen open so the sound plays.')];
+    page.nodes[3].style.marginTop = '12px';
+    const tick = setInterval(() => { if (!pages.includes(page)) { clearInterval(tick); return; } if (from) draw(); }, 100);
+    return page.nodes;
+  }
+
+  /* ---------- Salin dan pindah ---------- */
+
+  const isText = (x, max) => typeof x === 'string' && x.length > 0 && x.length <= max;
+  const isDate = (x) => /^\d{4}-\d\d-\d\d$/.test(x) && !Number.isNaN(Date.parse(x));
+  function check(x) {
+    const ok = x && x.app === 'latihan' && Array.isArray(x.groups) && x.groups.every((g) => isText(g.id, 20) && isText(g.name, 40) && P.SPORTS[g.sport] && P.LEVELS[g.level] && Array.isArray(g.days) && g.days.length <= P.MAX_DAYS[g.level] && g.days.every((d) => d >= 0 && d < 7) && isDate(g.start) && (!g.race || isDate(g.race)) && [45, 60, 90].includes(g.minutes));
+    if (!ok) throw new Error('bentuk data');
+    if (x.full && !(Array.isArray(x.kids) && x.kids.every((k) => isText(k.id, 20) && isText(k.name, 40) && Array.isArray(k.groups)) && Array.isArray(x.res) && x.res.every((r) => TESTS[r.test] && Number.isFinite(r.v) && isDate(r.date)) && x.log && typeof x.log === 'object')) throw new Error('bentuk data');
+    return x;
+  }
+
+  function dataPage(page) {
+    if (page.nodes) return page.nodes;
+    const said = rawEl('p', 'hint ok', '');
+    said.setAttribute('role', 'status');
+    const box = el('textarea', 'box');
+    box.setAttribute('aria-label', say('Tampal kod di sini', 'Paste the code here'));
+    box.placeholder = say('Tampal kod di sini', 'Paste the code here');
+    const copy = (x) => {
+      const text = JSON.stringify(x);
+      const done = () => { said.className = 'hint ok'; said.textContent = say('Disalin. Tampal di WhatsApp, email atau Notes.', 'Copied. Paste it into WhatsApp, email or Notes.'); };
+      const byHand = () => { box.value = text; box.select(); said.textContent = say('Tekan lama pada kotak di bawah dan pilih Salin.', 'Press and hold the box below and choose Copy.'); };
+      if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, byHand); else byHand();
+    };
+    const load = button(say('Guna kod ini', 'Use this code'), () => {
+      let x;
+      try { x = check(JSON.parse(box.value)); } catch (err) { said.className = 'hint down'; said.textContent = say('Kod tak betul atau tak lengkap. Salin semula.', 'The code is wrong or incomplete. Copy it again.'); return; }
+      if (x.full && data.groups.length && !load.dataset.sure) { load.dataset.sure = 1; load.textContent = say('Tekan lagi untuk ganti semua data di sini', 'Tap again to replace everything here'); return; }
+      if (x.full) data = tidy({ groups: x.groups, kids: x.kids, log: x.log, res: x.res });
+      else data.groups = [...data.groups, ...x.groups.map((g) => ({ ...g, id: newId() }))];
+      choose(x.full ? (data.groups[0] || {}).id || '' : data.groups[data.groups.length - 1].id);
+      save();
+      openTab('train', 'tday');
+    });
+    page.nodes = [title(say('Salin dari telefon ini', 'Copy from this phone')),
+      button(say('Salin semua data', 'Copy all data'), () => copy({ app: 'latihan', full: true, ...data })), hint('Untuk simpanan atau telefon baru. Ada nama dan keputusan murid, jadi hantar kepada diri sendiri sahaja.', 'For backup or a new phone. It contains pupils’ names and results, so send it only to yourself.'),
+      button(say('Salin pelan sahaja', 'Copy plans only'), () => copy({ app: 'latihan', full: false, groups: data.groups }), 'quiet'), hint('Untuk jurulatih lain. Tiada nama murid.', 'For another coach. No pupil names.'), said,
+      title(say('Masukkan ke telefon ini', 'Load onto this phone')), box, load,
+      hint('Data latihan hilang kalau data browser dipadam. Salin sekali-sekala.', 'Training data is lost if browser data is cleared. Copy it now and then.')];
+    return page.nodes;
+  }
+
+  /* ---------- Utama ---------- */
+
+  function home() {
+    const list = data.groups.filter((g) => today >= g.start).map((g) => [g, sessionOf(g, today)]).filter(([, s]) => s.kind !== 'rest');
+    if (!list.length) return [];
+    return homeSection(say('Latihan hari ini', 'Training today'), say('Semua', 'All'), () => { date = today; openTab('train', 'tday'); }, card(list.slice(0, 4).map(([g, s]) => row(s.kind === 'race' ? say('Hari pertandingan', 'Competition day') : T(s.name), g.name + (s.blocks ? ' · ' + g.minutes + ' min' : ''), logOf(g, today).done ? '✓' : undefined, () => { choose(g.id); date = today; openTab('train', 'tday'); }))));
+  }
+  const toToday = () => { date = today; openTab('train', 'tday'); };
+
+  return {
+    home, toToday, parse, phaseAt, check,
+    views: { tday: withGroup(day), tplan: withGroup(plan), tkids: withGroup(squad), ttest: withGroup(tests), tdrill: library },
+    pages: { tgroup: groupPage, tadd: add, tkid: kidPage, tfill: fill, there, tnote: notePage, tswap: swapPage, tsafe: safety, tclock: stopwatch, ttimer: intervals, tdata: dataPage },
+  };
+})();
+</script>
+
 <style>
   .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding: 8px 6px; }
   .tile { position: relative; display: flex; flex-direction: column; align-items: center; gap: 7px; min-height: 88px; padding: 10px 2px 6px; border-radius: 14px; font-size: 12.5px; line-height: 1.25; text-align: center; }
@@ -6517,6 +7483,16 @@ const MenuView = (() => {
       ['lift', 'lift', 'Angkat berat', 'Lifting', 'Atlet, kejohanan dan berita', 'Athletes, events and news', to('other', 'lift')],
       ['cal', 'week', 'Kalendar sukan', 'Sports calendar', 'Setahun, dan acara di Malaysia', 'The year, and events in Malaysia', to('cal', 'cal'), 'tarikh'],
     ]],
+    ['Latihan sekolah', 'School training', [
+      ['tday', 'run', 'Latihan hari ini', "Today's training", 'Pelan harian merentas desa, bola, olahraga, kecergasan', 'Daily plans for cross-country, football, athletics, fitness', () => TrainView.toToday(), 'lontar peluru lompat jauh tinggi pecut balapan fitness sekolah jurulatih'],
+      ['tplan', 'week', 'Pelan mingguan', 'Weekly plan', 'Sampai hari pertandingan', 'Up to competition day', to('train', 'tplan'), 'jadual latihan'],
+      ['tkids', 'people', 'Atlet', 'Athletes', 'Senarai murid dan kehadiran', 'Pupils and attendance', to('train', 'tkids'), 'murid kehadiran'],
+      ['ttest', 'chance', 'Ujian', 'Tests', 'Masa, jarak dan SEGAK', 'Times, distances and SEGAK', to('train', 'ttest'), 'kecergasan rekod fitness'],
+      ['tclock', 'clock', 'Jam randik', 'Stopwatch', 'Tekan nama bila murid sampai', 'Tap a name as each pupil finishes', page('tclock'), 'masa larian'],
+      ['ttimer', 'bell', 'Pemasa selang', 'Interval timer', 'Kerja dan rehat, dengan bunyi', 'Work and rest, with sound', page('ttimer'), 'interval timer'],
+      ['tdrill', 'book', 'Latih tubi', 'Drills', 'Cara buat setiap latihan', 'How to do every drill', to('train', 'tdrill'), 'teknik'],
+      ['tsafe', 'pulse', 'Keselamatan', 'Safety', 'Cuaca panas, rehat, peralatan', 'Heat, rest, equipment', page('tsafe'), 'suhu'],
+    ]],
     ['Bola', 'Football', [
       ['table', 'table', 'Kedudukan', 'Tables', 'Jadual liga, kalah mati, penjaring', 'League tables, knockouts, scorers', to('football', 'table'), 'liga mata'],
       ['people', 'person', 'Pemain', 'Players', 'Gol, bantuan, kad dan pemain luar negara', 'Goals, assists, cards, players abroad', to('football', 'people'), 'statistik'],
@@ -6566,7 +7542,7 @@ const MenuView = (() => {
   const ALL = GROUPS.flatMap(([, , items]) => items);
 
   const MAX = 8;
-  let picked = store.get('quick', ['table', 'odds', 'cal', 'quiz']).filter((k) => ALL.some((x) => x[0] === k));
+  let picked = store.get('quick', ['tday', 'table', 'cal', 'quiz']).filter((k) => ALL.some((x) => x[0] === k));
   let editing = false;
 
   function toggle(key) {
@@ -6657,13 +7633,14 @@ const MenuView = (() => {
     more: { name: 'Menu', tabs: [['menu', '']] },
     // Dibuka dari Menu, jadi ada butang kembali ke situ.
     friends: { name: 'Kawan', tabs: [['play', '']], inMenu: true },
+    train: { name: 'Latihan', tabs: [['tday', 'Hari ini'], ['tplan', 'Pelan'], ['tkids', 'Atlet'], ['ttest', 'Ujian'], ['tdrill', 'Latih tubi']], inMenu: true },
     cal: { name: 'Kalendar sukan', tabs: [['cal', '']], inMenu: true },
     other: { name: 'Sukan lain', tabs: [['f1', 'F1'], ['hockey', 'Hoki'], ['cycling', 'Basikal'], ['ath', 'Olahraga'], ['lift', 'Angkat berat']], inMenu: true },
   };
   // Tab yang seluruh isinya dibina oleh modul lain. Data mereka diurus oleh Res.
   const VIEWS = {
     table: BolaView.table, people: PeopleView.people, rank: SukanView.ranking, champs: SukanView.champions, gcal: SukanView.calendar, gmedal: SukanView.medals, gmy: SukanView.malaysia,
-    f1: SukanView.f1, hockey: SukanView.hockey, cycling: SukanView.cycling, play: PlayView.main, bmore: RacketView.main, cal: EventView.calendar, ath: EventView.athletics, lift: EventView.lifting, menu: MenuView.main,
+    f1: SukanView.f1, hockey: SukanView.hockey, cycling: SukanView.cycling, play: PlayView.main, bmore: RacketView.main, cal: EventView.calendar, ath: EventView.athletics, lift: EventView.lifting, menu: MenuView.main, ...TrainView.views,
   };
   let sport = 'home';
   let tab = 'home';
@@ -7221,6 +8198,7 @@ const MenuView = (() => {
     const nodes = [
       ...(ToolView.installCard().length ? ToolView.installCard() : ToolView.welcome()), // satu kad sahaja, supaya skor tak jauh ke bawah
       ...MenuView.home(),
+      ...TrainView.home(),
       ...TeamView.home(),
       ...homeFootball(),
       ...PlayView.home(), ...RacketView.home(),
@@ -7425,7 +8403,7 @@ const MenuView = (() => {
   const PAGES = {
     team: BolaView.team, calendar: TeamView.calendar, versus: TeamView.versus, settings: settingsNodes,
     player: PeopleView.player, person: PeopleView.person, search: PeopleView.search, rivals: PeopleView.rivals,
-    ...PlayView.pages, ...LeagueView.pages, ...RacketView.pages,
+    ...PlayView.pages, ...LeagueView.pages, ...RacketView.pages, ...TrainView.pages,
   };
 
   function render() {
