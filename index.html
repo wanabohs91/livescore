@@ -7425,6 +7425,7 @@ const TrainView = (() => {
 </script>
 
 <style>
+  html { overflow-anchor: none; } /* browser tak lompat ke bawah bila senarai di atas siap dimuat */
   .tvbox { position: relative; width: 100%; margin-top: 12px; aspect-ratio: 16 / 9; border-radius: 14px; overflow: hidden; background: #000; }
   .tvbox iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
   a.line2 { color: inherit; text-decoration: none; }
