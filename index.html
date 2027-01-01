@@ -7516,7 +7516,9 @@ const WatchView = (() => {
     const min = Math.max(0, Math.round((Date.now() - ms) / 60000));
     return min < 60 ? min + say(' min lalu', ' min ago') : min < 1440 ? Math.round(min / 60) + say(' jam lalu', ' h ago') : format(ms, { day: 'numeric', month: 'short' });
   };
-  const videos = () => Res.get('siaran', 5 * 60000, () => new Promise((ok, no) => google.script.run.withSuccessHandler((json) => { const got = JSON.parse(json); ok({ ...got, items: got.items.filter((v) => !BLOCKED.test(v.title)) }); }).withFailureHandler(no).getSiaran()));
+  const fetchVideos = () => Res.get('siaran', 5 * 60000, () => new Promise((ok, no) => google.script.run.withSuccessHandler((json) => { const got = JSON.parse(json); const clean = { ...got, items: got.items.filter((v) => !BLOCKED.test(v.title)) }; if (clean.items.length) store.set('siaran', clean); ok(clean); }).withFailureHandler(no).getSiaran()));
+  // Senarai terakhir dalam telefon dipakai bila YouTube atau server tak menjawab.
+  const videos = () => { const r = fetchVideos(); return r.data ? r : { ...r, data: store.get('siaran', null) }; };
 
   /** Siaran YouTube untuk satu game: kedua-dua nama pasukan ada dalam tajuk, dan dimuat naik dekat waktu sepak mula. */
   const plain = (t) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9]+/g, ' ').trim().toLowerCase();
@@ -7873,6 +7875,43 @@ const MenuView = (() => {
 })();
 </script>
 
+<style>
+  /* PC: menu di kiri, kandungan guna lebar skrin. Telefon dan tablet tak terjejas. */
+  @media (min-width: 1000px) {
+    body { padding-left: 216px; }
+    .wrap { max-width: 1480px; margin: 0; padding: 0 32px; }
+    .brand { margin-left: 0; }
+    .tabs { gap: 8px; margin: 0 -14px; padding: 0; }
+    .tabs button { flex: none; padding: 0 14px 4px; }
+    .tabs [aria-pressed=true]::after { inset: auto 14px 0; }
+    .days { max-width: 760px; gap: 6px; }
+    main.wrap { padding-bottom: 40px; }
+    .sports, .sports[hidden] { display: block !important; inset: 0 auto 0 0; z-index: 2; width: 216px; padding: 0 12px; border-top: 0; border-right: 1px solid var(--line); overflow-y: auto; }
+    .sports::before { content: 'Livescore'; display: block; padding: 15px 12px 21px; font-size: 21px; font-weight: 700; line-height: 1.2; letter-spacing: -.02em; color: var(--accent); }
+    .sports div { display: grid; gap: 4px; margin: 0; }
+    .sports button { display: flex; align-items: center; gap: 14px; min-height: 48px; padding: 0 12px; border-radius: 12px; font-size: 15px; text-align: left; }
+    .sports svg { flex: none; margin: 0; padding: 0; }
+    .sports [aria-pressed=true] { background: var(--tint); }
+    .sports [aria-pressed=true] svg { background: none; }
+    #toasts { inset: auto 24px 24px auto; width: 380px; margin: 0; }
+    #list { max-width: 860px; }
+    #list.cols { max-width: none; columns: 340px; column-gap: 24px; }
+    #list.cols > * { break-inside: avoid; }
+    #list.cols > h2, #list.cols > .head { break-after: avoid; margin-top: 0; padding-top: 18px; } /* padding, sebab margin dibuang di atas lajur */
+    #list.cols > .card + .card { margin-top: 0; }
+    #list.cols > .card { margin-bottom: 12px; }
+    #list:not(.cols):has(> .card .news) { max-width: none; }
+    #list:not(.cols) > .card:has(.news) { display: grid; grid-template-columns: repeat(auto-fill, minmax(400px, 1fr)); gap: 1px; background: var(--line); }
+    #list:not(.cols) > .card:has(.news) > * { background: var(--card); border: 0; }
+    #list.cols > :is(.seg, .filter, .lookup, .hero, .crest, .weekbar, .find, .pickone) { column-span: all; }
+    #list.cols > .seg { max-width: 560px; }
+    .filter { flex-wrap: wrap; }
+  }
+  @media (min-width: 1000px) and (hover: hover) {
+    .sports button:hover, button.item:hover, a.item:hover, button.match:hover, .tile:hover, .feature:hover, button.person:hover, button.rank:hover, button.tbl:hover { background: var(--tint); }
+    .tabs button:hover { color: var(--on-top); }
+  }
+</style>
 <script>
   const INITIAL = null;
   const TZ = 'Asia/Kuala_Lumpur';
@@ -8325,6 +8364,23 @@ const MenuView = (() => {
 
   /** Ganti isi skrin, tanpa mengubah kedudukan senarai yang boleh dileret (data-keep). */
   let shownAt = '';
+  /** PC sahaja: susun kad dalam beberapa lajur, kecuali bila satu kad mengambil hampir seluruh skrin. */
+  const wide = window.matchMedia('(min-width: 1000px)');
+  let spreadAt = '';
+  function spread() {
+    const list = $('list');
+    const where = tab + pages.length;
+    const was = spreadAt === where && list.classList.contains('cols'); // elak bertukar-tukar bila skor dikemas kini
+    spreadAt = where;
+    list.classList.remove('cols');
+    if (!wide.matches || list.querySelector('iframe')) return;
+    const heights = [...list.children].map((n) => n.offsetHeight);
+    const total = heights.reduce((a, b) => a + b, 0);
+    const cards = list.querySelectorAll(':scope > .card, :scope > .pitch').length;
+    list.classList.toggle('cols', cards > 1 && total > (was ? 500 : 700) && Math.max(...heights) < total * (was ? .9 : .82));
+  }
+  wide.addEventListener('change', spread);
+
   function show(nodes) {
     const list = $('list');
     if (nodes.length && nodes.length === list.children.length && nodes.every((n, i) => n === list.children[i])) return; // borang yang sedang diisi
@@ -8333,6 +8389,7 @@ const MenuView = (() => {
     if (where === shownAt) list.querySelectorAll('[data-keep]').forEach((n) => { kept[n.dataset.keep] = n.scrollLeft; });
     shownAt = where;
     list.replaceChildren(...nodes);
+    spread();
     list.querySelectorAll('[data-keep]').forEach((n) => {
       const active = n.querySelector('[aria-pressed=true]');
       if (kept[n.dataset.keep] !== undefined) n.scrollLeft = kept[n.dataset.keep];

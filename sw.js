@@ -1,5 +1,5 @@
 // Dijana oleh bina.mjs. Halaman terbaru diutamakan; salinan simpanan digunakan bila tiada internet.
-const CACHE = 'livescore-bf5aa91bf3';
+const CACHE = 'livescore-d3c999e883';
 const FILES = ['./', 'manifest.webmanifest', 'ikon-180.png', 'ikon-192.png', 'ikon-512.png'];
 self.addEventListener('install', (e) => { self.skipWaiting(); e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES))); });
 self.addEventListener('activate', (e) => e.waitUntil(
