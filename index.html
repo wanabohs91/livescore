@@ -52,7 +52,12 @@
     ready: () => Boolean(prompt),
     install: async () => { if (!prompt) return; prompt.prompt(); await prompt.userChoice; prompt = null; },
   };
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch((err) => console.warn(err));
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js').then((reg) => {
+      // Semak versi baru setiap kali apps dibuka semula dari latar belakang. sw.js yang baru memuat semula halaman.
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+    }).catch((err) => console.warn(err));
+  }
 })();
 </script>
 <meta charset="utf-8">
