@@ -3197,10 +3197,13 @@ const ToolView = (() => {
   // Versi GitHub sahaja: butang pasang terus bila browser menyokongnya.
   const installed = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
   const installButton = () => button(say('Pasang Livescore', 'Install Livescore'), () => window.PHONE.install().then(render));
+  const PC = !/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) && !(navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent)); // iPad mengaku sebagai Mac
+  const INSTALL = PC ? ['Pasang di PC', 'Install on your PC'] : ['Pasang di telefon', 'Install on your phone'];
+  const SITE = 'https://wanabohs91.github.io/livescore/';
   function installCard() {
     if (!window.PHONE || installed() || store.get('noinstall', false)) return [];
     const ready = window.PHONE.ready();
-    const head = title(say('Pasang di telefon', 'Install on your phone'));
+    const head = title(say(...INSTALL));
     head.style.marginTop = '14px';
     const hide = el('button', 'more');
     hide.textContent = say('Jangan tunjuk lagi', "Don't show again");
@@ -3212,11 +3215,18 @@ const ToolView = (() => {
   }
 
   function install() {
-    if (installed()) return [title(say('Pasang di telefon', 'Install on your phone')), note(say('Livescore dah dipasang di telefon ini.', 'Livescore is already installed on this phone.'))];
+    if (installed()) return [title(say(...INSTALL)), note(say('Livescore dah dipasang di peranti ini.', 'Livescore is already installed on this device.'))];
+    const pc = [title('PC (Chrome / Edge)'), steps([
+      say('Buka link di bawah dalam Chrome atau Edge.', 'Open the link below in Chrome or Edge.'),
+      say('Chrome: tekan ikon pasang di hujung kotak alamat, atau tiga titik > Hantar, simpan dan kongsi > Pasang halaman sebagai apl.', 'Chrome: click the install icon at the end of the address bar, or three dots > Cast, save and share > Install page as app.'),
+      say('Edge: tiga titik > Aplikasi > Pasang laman ini sebagai aplikasi.', 'Edge: three dots > Apps > Install this site as an app.')]), rawEl('p', 'hint', SITE)];
     return [
-      ...(window.PHONE && window.PHONE.ready() ? [title(say('Pasang di telefon', 'Install on your phone')), installButton()] : []),
+      ...(window.PHONE ? [] : [title(say('Versi ini tak boleh dipasang', 'This version cannot be installed')), note(say('Google tak benarkan halaman ini dipasang. Guna versi yang satu lagi, isinya sama.', 'Google does not allow this page to be installed. Use the other version, it has the same content.')), outLink('go', SITE, say('Buka versi yang boleh dipasang ↗', 'Open the installable version ↗'))]),
+      ...(window.PHONE && window.PHONE.ready() ? [title(say(...INSTALL)), installButton()] : []),
+      ...(PC ? pc : []),
       title('Android (Chrome)'), steps(['Buka link Livescore dalam Chrome.', 'Tekan tiga titik di atas kanan.', 'Pilih Tambah ke skrin utama, kemudian Tambah.']),
       title('iPhone (Safari)'), steps(['Buka link Livescore dalam Safari.', 'Tekan butang Kongsi.', 'Pilih Tambah ke Skrin Utama, kemudian Tambah.']),
+      ...(PC ? [] : pc),
       note('Ikon itu buka link yang sama. Ia masih perlukan internet.'),
     ];
   }
@@ -7787,7 +7797,7 @@ const MenuView = (() => {
     ['Tetapan dan bantuan', 'Settings and help', [
       ['look', 'gear', 'Paparan', 'Display', 'Tema, warna dan bahasa', 'Theme, colour and language', settingsAt('look'), 'gelap cerah english'],
       ['alert', 'bell', 'Makluman', 'Alerts', 'Bunyi gol dan peringatan', 'Goal sounds and reminders', settingsAt('alert'), 'notifikasi'],
-      ['install', 'phone', 'Pasang di telefon', 'Install on phone', 'Ikon di skrin utama', 'An icon on your home screen', page('install')],
+      ['install', 'phone', 'Pasang apps', 'Install the app', 'Di telefon atau PC', 'On your phone or PC', page('install')],
       ['guide', 'book', 'Cara guna', 'How to use', 'Panduan ringkas', 'A short guide', page('guide'), 'bantuan'],
       ['move', 'swap', 'Pindah telefon', 'Change phone', 'Bawa tetapan ke telefon lain', 'Take settings to another phone', page('move')],
       ['sources', 'pulse', 'Status sumber', 'Source status', 'Semak sama ada sumber data hidup', 'Check whether data sources are up', page('sources')],
