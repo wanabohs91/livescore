@@ -3,7 +3,7 @@
   "short_name": "Livescore",
   "description": "Skor bola, badminton dan sukan lain.",
   "lang": "ms",
-  "id": "./",
+  "id": "/livescore/",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
