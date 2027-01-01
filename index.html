@@ -220,7 +220,7 @@ const settings = {
  * Ayat yang tiada dalam EN kekal Melayu, jadi tambah baris baru di sini bila tambah teks baru.
  */
 const EN = {
-  Utama: 'Home', Bola: 'Football', Badminton: 'Badminton', Temasya: 'Games', Lain: 'More', Latihan: 'Training', Pelan: 'Plan', Atlet: 'Athletes', Ujian: 'Tests', 'Latih tubi': 'Drills', 'Kalendar sukan': 'Sports calendar', 'Sukan lain': 'Other sports',
+  Utama: 'Home', Bola: 'Football', Badminton: 'Badminton', Temasya: 'Games', Lain: 'More', Latihan: 'Training', Pelan: 'Plan', Tonton: 'Watch', 'Ikut game': 'By match', Percuma: 'Free', Langganan: 'Paid', Atlet: 'Athletes', Ujian: 'Tests', 'Latih tubi': 'Drills', 'Kalendar sukan': 'Sports calendar', 'Sukan lain': 'Other sports',
   Skor: 'Scores', Kedudukan: 'Tables', 'Liga Malaysia': 'Malaysia', Berita: 'News', Kejohanan: 'Events', Pemain: 'Players',
   Kawan: 'Friends', Ranking: 'Ranking', Juara: 'Champions', Pingat: 'Medals', Malaysia: 'Malaysia', F1: 'F1', Hoki: 'Hockey', Basikal: 'Cycling',
   '‹ Kembali': '‹ Back', Tetapan: 'Settings', 'Hari ini': 'Today', Tamat: 'FT', 'Tamat (MT)': 'FT (AET)', 'Tamat (Pen)': 'FT (Pens)',
@@ -1018,6 +1018,19 @@ const Espn = (() => {
   }
 
   /** Keputusan satu liga pada satu tarikh (YYYYMMDD), untuk "hari ini dalam sejarah". */
+  /** Game belum tamat satu liga antara dua tarikh, termasuk liga yang tiada dalam LEAGUES. */
+  async function fetchRange(slug, from, to) {
+    // ESPN terima sehari, sebulan atau setahun sahaja, bukan julat.
+    const months = [...new Set([from, to].map((d) => d.slice(0, 7).replace('-', '')))];
+    const bodies = await Promise.all(months.map((m) => getJson(slug + '/scoreboard?limit=300&dates=' + m)));
+    return bodies.flatMap((b) => b.events || []).map((e) => {
+      const c = e.competitions[0];
+      const team = (side) => { const t = c.competitors.find((x) => x.homeAway === side).team; return { name: t.shortDisplayName || t.displayName, full: t.displayName }; };
+      const status = toStatus(c.status);
+      return { slug, start: Date.parse(e.date), state: status.state, home: team('home'), away: team('away') };
+    }).filter((m) => (m.state === 'pre' || m.state === 'live') && mytDate(m.start) >= from && mytDate(m.start) <= to);
+  }
+
   async function fetchOn(slug, ymd) {
     const body = await getJson(slug + '/scoreboard?dates=' + ymd);
     return (body.events || []).map((e) => {
@@ -1182,7 +1195,7 @@ const Espn = (() => {
   const expire = () => { Object.values(buckets).forEach((b) => { b.at = 0; b.fullAt = 0; }); };
 
   return {
-    LEAGUES, mytDate, minuteOf, fetchSeason, fetchOn, fetchSeasonStats, fetchPlayers, fetchBest, search, load, peek, save, restore, expire, fetchDetail, fetchXg, fetchTable, fetchLeaders, fetchBracket, fetchTeam, fetchSquad, fetchPlayer, fetchF1,
+    LEAGUES, mytDate, minuteOf, fetchSeason, fetchOn, fetchRange, fetchSeasonStats, fetchPlayers, fetchBest, search, load, peek, save, restore, expire, fetchDetail, fetchXg, fetchTable, fetchLeaders, fetchBracket, fetchTeam, fetchSquad, fetchPlayer, fetchF1,
   };
 })();
 </script>
@@ -2972,7 +2985,7 @@ const GameView = (() => {
   .hours { display: flex; gap: 10px; }
   .hours select { flex: 1; min-height: 44px; padding: 0 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--text); font: inherit; }
   button.go { width: 100%; }
-  .ok { color: var(--accent); } .down { color: var(--live); }
+  .ok { color: var(--accent); } .down, .alert { color: var(--live); }
   .party { position: fixed; inset: 0; z-index: 4; display: grid; place-content: center; text-align: center; pointer-events: none; overflow: hidden; color: #fff; background: rgba(0, 0, 0, .45); animation: partyout 2.6s forwards; }
   .party b { font-size: clamp(72px, 24vw, 160px); line-height: 1; animation: pop .5s cubic-bezier(.2, 1.6, .4, 1); }
   .party span { font-size: 20px; font-weight: 600; padding: 0 16px; }
@@ -3042,7 +3055,7 @@ const ToolView = (() => {
   let lock = null;
   async function keepAwake() {
     const page = pages.length ? topPage() : null;
-    const want = canStayAwake() && !document.hidden && Boolean(page) && ((['board', 'tclock', 'ttimer'].includes(page.type)) || (settings.awake && (page.type === 'multi' || (page.type === 'match' && page.match.state === 'live'))));
+    const want = canStayAwake() && !document.hidden && Boolean(page) && ((['board', 'tclock', 'ttimer', 'play1'].includes(page.type)) || (settings.awake && (page.type === 'multi' || (page.type === 'match' && page.match.state === 'live'))));
     if (!want) { if (lock) { lock.release().catch(() => {}); lock = null; } return; }
     if (lock && !lock.released) return;
     try { lock = await navigator.wakeLock.request('screen'); } catch (err) { console.warn('wakeLock', err); blocked = err.name === 'NotAllowedError' && !document.hidden; }
@@ -3116,7 +3129,7 @@ const ToolView = (() => {
           showChrome();
           result.className = 'hint ok';
           result.textContent = tr('Tetapan dah dipindahkan.');
-        } catch (err) { result.className = 'hint down'; result.textContent = tr('Kod tak betul. Salin semula dari telefon lama.'); }
+        } catch (err) { result.className = 'hint alert'; result.textContent = tr('Kod tak betul. Salin semula dari telefon lama.'); }
       }), result, note('Kod ini simpan pasukan pilihan, game dipin dan tetapan sahaja.'),
     ];
     return page.nodes;
@@ -3150,7 +3163,7 @@ const ToolView = (() => {
         small.style.display = 'block';
         who.append(small);
         who.style.flex = '1';
-        row.append(who, el('b', ms === undefined ? '' : ms < 0 ? 'down' : 'ok', ms === undefined ? 'Menyemak…' : ms < 0 ? 'Tak dapat dihubungi' : say('OK, ', 'OK, ') + (ms / 1000).toFixed(1) + 's'));
+        row.append(who, el('b', ms === undefined ? '' : ms < 0 ? 'alert' : 'ok', ms === undefined ? 'Menyemak…' : ms < 0 ? 'Tak dapat dihubungi' : say('OK, ', 'OK, ') + (ms / 1000).toFixed(1) + 's'));
         return row;
       })),
       button('Semak semula', () => { page.result = null; render(); }),
@@ -7081,7 +7094,7 @@ const TrainView = (() => {
     if (!kids.length) return [empty(say('Tambah atlet dahulu.', 'Add athletes first.'))];
     const when = el('input', 'field');
     when.type = 'date'; when.value = page.date; when.max = today; when.setAttribute('aria-label', say('Tarikh ujian', 'Test date'));
-    const wrong = rawEl('p', 'hint down', '');
+    const wrong = rawEl('p', 'hint alert', '');
     wrong.setAttribute('role', 'status');
     const inputs = kids.map((k) => {
       const i = el('input', 'field');
@@ -7156,7 +7169,7 @@ const TrainView = (() => {
     const name = input('text', 'name');
     name.maxLength = 30;
     const auto = () => T(P.SPORTS[f.sport]) + ' ' + ['7–9', '10–12', '13–15', '16–17'][f.level];
-    const wrong = rawEl('p', 'hint down', '');
+    const wrong = rawEl('p', 'hint alert', '');
     wrong.setAttribute('role', 'status');
     const pills = (options, isOn, pick) => { const box = el('div', 'pills'); const draw = () => box.replaceChildren(...options.map(([v, label]) => { const b = rawEl('button', '', label); b.setAttribute('aria-pressed', isOn(v)); b.onclick = () => { pick(v); redraw.forEach((x) => x()); }; return b; })); redraw.push(draw); draw(); return box; };
     const redraw = [() => { name.placeholder = auto(); }];
@@ -7378,7 +7391,7 @@ const TrainView = (() => {
     };
     const load = button(say('Guna kod ini', 'Use this code'), () => {
       let x;
-      try { x = check(JSON.parse(box.value)); } catch (err) { said.className = 'hint down'; said.textContent = say('Kod tak betul atau tak lengkap. Salin semula.', 'The code is wrong or incomplete. Copy it again.'); return; }
+      try { x = check(JSON.parse(box.value)); } catch (err) { said.className = 'hint alert'; said.textContent = say('Kod tak betul atau tak lengkap. Salin semula.', 'The code is wrong or incomplete. Copy it again.'); return; }
       if (x.full && data.groups.length && !load.dataset.sure) { load.dataset.sure = 1; load.textContent = say('Tekan lagi untuk ganti semua data di sini', 'Tap again to replace everything here'); return; }
       if (x.full) data = tidy({ groups: x.groups, kids: x.kids, log: x.log, res: x.res });
       else data.groups = [...data.groups, ...x.groups.map((g) => ({ ...g, id: newId() }))];
@@ -7412,6 +7425,245 @@ const TrainView = (() => {
 </script>
 
 <style>
+  .tvbox { position: relative; width: 100%; margin-top: 12px; aspect-ratio: 16 / 9; border-radius: 14px; overflow: hidden; background: #000; }
+  .tvbox iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+  a.line2 { color: inherit; text-decoration: none; }
+</style>
+<script>
+/** Siaran rasmi bola: siapa tayang setiap liga di Malaysia, siaran percuma yang main dalam apps, dan langganan. */
+const WatchView = (() => {
+  const { card, empty, waiting, chips } = BolaView;
+  const T = (pair) => say(pair[0], pair[1]);
+  const title = (text, small) => { const h = rawEl('h2', '', text); if (small) h.append(rawEl('small', '', ' · ' + small)); return h; };
+  const hint = (ms, en) => rawEl('p', 'hint', say(ms, en));
+  const yt = (handle) => 'https://www.youtube.com/@' + handle + '/streams';
+
+  // kunci: [nama, alamat, [nota, note], percuma?]. Saluran YouTube yang ada dalam Siaran.gs guna kunci yang sama.
+  const SERVICES = {
+    sooka: ['sooka', 'https://sooka.my', ['EPL, Piala FA, Liga Malaysia, bola Asia', 'EPL, FA Cup, Malaysian league, Asian football']],
+    astro: ['Astro GO', 'https://astrogo.astro.com.my', ['Untuk pelanggan Astro dengan pek Sports', 'For Astro customers with the Sports pack']],
+    bein: ['beIN SPORTS CONNECT', 'https://connect-my.beinsports.com/en', ['Champions League, Europa, La Liga, Bundesliga', 'Champions League, Europa, La Liga, Bundesliga']],
+    unifi: ['Unifi TV', 'https://unifi.com.my/tv', ['Ada saluran beIN SPORTS dengan pek Sports', 'Carries beIN SPORTS with the Sports pack']],
+    apple: ['Apple TV', 'https://tv.apple.com/my/channel/mls/tvs.sbd.7000', ['Semua game MLS', 'Every MLS match']],
+    rtm: ['RTMKlik Sukan', 'https://rtmklik.rtm.gov.my/live/tv/sukan', ['Saluran sukan RTM', "RTM's sports channel"], true],
+    tv1: ['RTMKlik TV1', 'https://rtmklik.rtm.gov.my/live/tv/tv1', ['Kadang-kadang ada game besar', 'Sometimes shows big matches'], true],
+    tv2: ['RTMKlik TV2', 'https://rtmklik.rtm.gov.my/live/tv/tv2', ['Kadang-kadang ada game besar', 'Sometimes shows big matches'], true],
+    okey: ['RTMKlik TV Okey', 'https://rtmklik.rtm.gov.my/live/tv/okey', ['Kadang-kadang ada sukan tempatan', 'Sometimes shows local sport'], true],
+    fifaplus: ['FIFA+ di DAZN', 'https://www.dazn.com/en-MY/home', ['Liga kecil dari seluruh dunia. Perlu daftar akaun percuma', 'Smaller leagues worldwide. Needs a free account'], true],
+    uefatv: ['UEFA.tv', 'https://www.uefa.tv', ['Bola remaja, wanita dan futsal Eropah. Perlu daftar akaun percuma', 'European youth, women’s and futsal. Needs a free account'], true],
+    ktv: ['K League TV', 'https://tv.kleague.com', ['Liga Korea, kalau tiada penyiar di Malaysia', 'Korean league, where no local broadcaster has it'], true],
+    asean: ['ASEAN United FC', yt('aseanutdfc'), ['Piala ASEAN dan piala kelab ASEAN', 'ASEAN championship and club cup'], true],
+    afl: ['AFL Malaysia', yt('AFLMalaysia'), ['Liga A1 dan A2 Malaysia', 'Malaysian A1 and A2 leagues'], true],
+    afc: ['The AFC Hub', yt('theafchub'), ['Piala kelab Asia', 'Asian club cups'], true],
+    asiancup: ['AFC Asian Cup', yt('AFCAsianCup'), ['Undian dan kejohanan Asia', 'Draws and Asian tournaments'], true],
+    jleague: ['J.LEAGUE International', yt('JLEAGUEInternational'), ['Liga Jepun, sampai 4 game seminggu', 'Japanese league, up to 4 matches a week'], true],
+    aleagues: ['A-Leagues', yt('aleagues'), ['Liga wanita Australia. Liga lelaki disekat di Malaysia', "Australian women's league. The men's league is blocked in Malaysia"], true],
+    wsl: ["Barclays Women's Super League", yt('BarclaysWSL'), ['Liga wanita England', "England's women's league"], true],
+    concacaf: ['Concacaf', yt('concacaf'), ['Amerika Utara, Tengah dan Caribbean', 'North and Central America, Caribbean'], true],
+    ofc: ['OFC', yt('OFCfootball'), ['Bola Oceania', 'Oceania football'], true],
+    fifa: ['FIFA', yt('fifa'), ['Ulangan penuh Piala Dunia', 'Full World Cup replays'], true],
+    sastro: ['Stadium Astro', 'https://www.youtube.com/@stadiumastro', ['Sorotan EPL', 'EPL highlights'], true],
+    mfl: ['Malaysian Football League', 'https://www.youtube.com/@MalaysianFootballLeague', ['Sorotan Liga Super', 'Super League highlights'], true],
+    beinyt: ['beIN SPORTS Asia', 'https://www.youtube.com/@beINSPORTSAsia', ['Sorotan La Liga dan Bundesliga', 'La Liga and Bundesliga highlights'], true],
+  };
+  const STREAMS = ['asean', 'afl', 'afc', 'jleague', 'aleagues', 'wsl', 'concacaf', 'ofc', 'asiancup', 'fifa'];
+
+  // Hak siaran di Malaysia, disemak Januari 2027. Kosong = tiada penyiar yang dapat disahkan. Nilai ketiga: nota.
+  const ASTRO = ['sooka', 'astro'];
+  const BEIN = ['bein', 'unifi', 'astro'];
+  const UNSURE = ['Belum disahkan oleh penyiar. Semak jadual mereka dahulu.', 'Not confirmed by the broadcaster. Check their schedule first.'];
+  const RIGHTS = {
+    msl: [['Liga Super Malaysia', 'Malaysia Super League'], [...ASTRO, 'mfl']],
+    a1: [['Liga A1 Semi-Pro', 'A1 Semi-Pro League'], ['afl', 'astro', 'fifaplus'], ['Tak semua game disiarkan.', 'Not every match is shown.']],
+    'eng.1': [['Liga Perdana Inggeris (EPL)', 'Premier League'], [...ASTRO, 'sastro']],
+    'eng.fa': [['Piala FA', 'FA Cup'], ASTRO],
+    'uefa.champions': [['UEFA Champions League', 'UEFA Champions League'], BEIN],
+    'uefa.europa': [['UEFA Europa League', 'UEFA Europa League'], BEIN],
+    'uefa.europa.conf': [['UEFA Conference League', 'UEFA Conference League'], BEIN],
+    'esp.1': [['La Liga', 'La Liga'], [...BEIN, 'beinyt']],
+    'ger.1': [['Bundesliga', 'Bundesliga'], [...BEIN, 'beinyt']],
+    'ita.1': [['Serie A', 'Serie A'], ASTRO, UNSURE],
+    'fra.1': [['Ligue 1', 'Ligue 1'], []],
+    'eng.league_cup': [['Piala Carabao', 'Carabao Cup'], []],
+    'afc.champions': [['AFC Champions League Elite', 'AFC Champions League Elite'], [...ASTRO, 'afc']],
+    'afc.cup': [['AFC Champions League Two', 'AFC Champions League Two'], [...ASTRO, 'afc']],
+    'afc.asian.cup': [['Piala Asia', 'Asian Cup'], ASTRO],
+    'aff.championship': [['Kejohanan ASEAN', 'ASEAN Championship'], ['asean']],
+    'fifa.world': [['Piala Dunia', 'World Cup'], ['rtm', 'unifi', 'fifa'], UNSURE],
+    'jpn.1': [['J1 League (Jepun)', 'J1 League (Japan)'], ['jleague']],
+    'aus.w.1': [['A-League wanita (Australia)', "A-League Women (Australia)"], ['aleagues']],
+    'kor.1': [['K League 1 (Korea)', 'K League 1 (Korea)'], ['ktv'], UNSURE],
+    'eng.w.1': [["Women's Super League (England)", "Women's Super League (England)"], ['wsl', 'bein']],
+    'usa.1': [['MLS (Amerika)', 'MLS (USA)'], ['apple']],
+    'concacaf.champions': [['Concacaf Champions Cup', 'Concacaf Champions Cup'], ['concacaf'], UNSURE],
+  };
+  const ONLY_YT = ['afc', 'asiancup', 'fifa']; // saluran yang tak benarkan videonya main di luar YouTube
+  const BLOCKED = /A-League Men/;              // disekat di Malaysia, disemak Januari 2027
+  const keyOf = (m) => (m.league === 'msl' ? 'msl' : m.slug || (Espn.LEAGUES.find((l) => l.id === m.league) || {}).slug || '');
+
+  const ago = (ms) => {
+    const min = Math.max(0, Math.round((Date.now() - ms) / 60000));
+    return min < 60 ? min + say(' min lalu', ' min ago') : min < 1440 ? Math.round(min / 60) + say(' jam lalu', ' h ago') : format(ms, { day: 'numeric', month: 'short' });
+  };
+  const videos = () => Res.get('siaran', 5 * 60000, () => new Promise((ok, no) => google.script.run.withSuccessHandler((json) => { const got = JSON.parse(json); ok({ ...got, items: got.items.filter((v) => !BLOCKED.test(v.title)) }); }).withFailureHandler(no).getSiaran()));
+
+  /** Siaran YouTube untuk satu game: kedua-dua nama pasukan ada dalam tajuk, dan dimuat naik dekat waktu sepak mula. */
+  const plain = (t) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9]+/g, ' ').trim().toLowerCase();
+  const word = (name) => plain(name).split(' ').filter((w) => w.length > 3 && !/^(club|city|united|football|real|sporting)$/.test(w))[0] || plain(name);
+  const women = (t) => /women|wanita|ninja|\bw\./i.test(t);
+  function pick(m, items) {
+    const isWomen = women(m.slug || '');
+    return items.find((v) => Math.abs(v.at - m.start) < 5 * 3600000 && (v.channel === 'wsl' || women(v.title) === isWomen)
+      && [m.home, m.away].every((t) => plain(v.title).includes(word(t.full || t.name)))) || null;
+  }
+
+  /* ---------- Baris ---------- */
+
+  function serviceRow(key) {
+    const [name, url, note, free] = SERVICES[key];
+    const a = outLink('line2 item', url, '');
+    const text = rawEl('span', '', name);
+    text.append(rawEl('small', '', T(note)));
+    a.append(text, rawEl('b', '', (free ? say('Percuma', 'Free') : say('Langgan', 'Paid')) + ' ↗'));
+    return a;
+  }
+  function videoRow(v) {
+    const out = ONLY_YT.includes(v.channel);
+    const b = out ? outLink('line2 item', 'https://www.youtube.com/watch?v=' + v.id, '') : el('button', 'line2 item');
+    const text = rawEl('span', '', v.title);
+    text.append(rawEl('small', '', SERVICES[v.channel][0] + ' · ' + ago(v.at)));
+    b.append(text, rawEl('b', '', out ? '↗' : '▶'));
+    if (!out) b.onclick = () => openPage({ type: 'play1', video: v });
+    return b;
+  }
+
+  /* ---------- Skrin ---------- */
+
+  function games() {
+    const out = [];
+    [today, nextDay(today)].forEach((d, i) => {
+      Res.get('tv:' + d, 60000, () => Espn.load(d).then(() => 1));
+      const data = dayData(d);
+      const list = data ? data.matches.filter((m) => (m.state === 'pre' || m.state === 'live') && RIGHTS[keyOf(m)] && RIGHTS[keyOf(m)][1].length) : [];
+      if (!list.length) { if (!data || data.loading) out.push(rawEl('p', 'hint', say('Memuatkan game…', 'Loading matches…'))); return; }
+      out.push(title(i ? say('Esok', 'Tomorrow') : say('Hari ini', 'Today'), list.length + say(' game', list.length === 1 ? ' match' : ' matches')), card(list.map((m) => {
+        const b = el('button', 'line2 item');
+        const text = rawEl('span', '', m.home.name + ' v ' + m.away.name);
+        const by = RIGHTS[keyOf(m)][1].filter((k) => !['mfl', 'sastro', 'beinyt'].includes(k)).slice(0, 2).map((k) => SERVICES[k][0]).join(', ');
+        text.append(rawEl('small', '', tr(m.leagueName) + ' · ' + by + (RIGHTS[keyOf(m)][2] === UNSURE ? say(' (belum sah)', ' (unconfirmed)') : '')));
+        b.append(text, rawEl('b', m.state === 'live' ? 'alert' : '', m.state === 'live' ? 'LIVE' : clock(m.start)));
+        b.onclick = () => openPage({ type: 'watch', match: m });
+        return b;
+      })));
+    });
+    if (!out.some((n) => n.classList.contains('card') || n.classList.contains('hint'))) out.push(empty(say('Tiada game yang ada penyiar hari ini dan esok.', 'No broadcast matches today or tomorrow.')));
+    return [...out, hint('Tekan game untuk tengok di mana boleh ditonton.', 'Tap a match to see where to watch it.')];
+  }
+
+  const FREE_LEAGUES = ['jpn.1', 'eng.w.1', 'aus.w.1'];
+  /** Game tujuh hari akan datang bagi liga yang ditayang percuma. */
+  function schedule() {
+    const until = new Date(Date.parse(today) + 7 * 86400000).toISOString().slice(0, 10);
+    const got = FREE_LEAGUES.map((slug) => Res.get('percuma:' + slug + today, 10 * 60000, () => Espn.fetchRange(slug, today, until)));
+    const list = got.flatMap((r) => r.data || []).filter((m) => Date.now() - m.start < 3 * 3600000).sort((a, b) => a.start - b.start).slice(0, 20);
+    if (!list.length) return [];
+    return [title(say('Jadual minggu ini', 'This week')), card(list.map((m) => {
+      const b = el('button', 'line2 item');
+      const text = rawEl('span', '', m.home.name + ' v ' + m.away.name);
+      text.append(rawEl('small', '', T(RIGHTS[m.slug][0])));
+      b.append(text, rawEl('b', m.state === 'live' ? 'alert' : '', m.state === 'live' ? 'LIVE' : format(m.start, { weekday: 'short' }) + ' ' + clock(m.start)));
+      b.onclick = () => openPage({ type: 'watch', match: m });
+      return b;
+    })), hint('Saluran itu pilih game mana yang ditayang, jadi tak semua ada.', 'The channel chooses which matches to stream, so not all are shown.')];
+  }
+
+  let channel = '';
+  function free() {
+    const got = videos();
+    const list = got.data ? got.data.items.filter((v) => !channel || v.channel === channel).slice(0, channel ? 12 : 15) : [];
+    return [
+      title(say('Siaran terbaru', 'Latest streams'), say('▶ main di sini, ↗ buka YouTube', '▶ plays here, ↗ opens YouTube')),
+      chips([['', say('Semua', 'All')], ...STREAMS.map((k) => [k, SERVICES[k][0]])], channel, (v) => { channel = v; render(); }, 'tvchan'),
+      ...(!got.data ? waiting(got) : list.length ? [card(list.map(videoRow))] : [empty(say('Tiada siaran dalam senarai saluran ini.', 'No streams in this channel’s list.'))]),
+      hint('Game yang sedang berlangsung main secara live. Yang dah habis ialah ulangan penuh.', 'Matches in progress play live. Finished ones are full replays.'),
+      ...schedule(),
+      title(say('Saluran percuma', 'Free channels')), card(['rtm', 'tv1', 'tv2', 'okey', 'fifaplus', 'uefatv', 'ktv'].map(serviceRow)),
+      title(say('YouTube rasmi', 'Official YouTube')), card(STREAMS.map(serviceRow)),
+      title(say('Sorotan percuma', 'Free highlights')), card(['sastro', 'mfl', 'beinyt'].map(serviceRow)),
+    ];
+  }
+
+  function paid() {
+    return [
+      title(say('Langganan', 'Subscriptions')), card(['sooka', 'astro', 'bein', 'unifi', 'apple'].map(serviceRow)),
+      hint('Semak harga di laman mereka. Saluran beIN di Astro dan Unifi perlukan pek Sports.', 'Check prices on their sites. beIN channels on Astro and Unifi need the Sports pack.'),
+      title(say('Ikut liga', 'By league')), card(Object.entries(RIGHTS).map(([k, [name, by]]) => {
+        const b = el('button', 'line2 item');
+        const text = rawEl('span', '', T(name));
+        text.append(rawEl('small', '', by.length ? by.map((s) => SERVICES[s][0]).join(', ') : say('Belum ada penyiar yang disahkan', 'No confirmed broadcaster')));
+        b.append(text, rawEl('b', '', '›'));
+        b.onclick = () => openPage({ type: 'watch', slug: k });
+        return b;
+      })),
+      hint('Hak siaran di Malaysia, disemak Januari 2027. Boleh berubah setiap musim.', 'Malaysian broadcast rights, checked January 2027. They can change every season.'),
+    ];
+  }
+
+  function watch(page) {
+    const m = page.match;
+    const info = RIGHTS[m ? keyOf(m) : page.slug];
+    const got = m ? videos() : null;
+    const found = got && got.data ? pick(m, got.data.items) : null;
+    const nodes = [title(m ? m.home.name + ' v ' + m.away.name : T(info[0]), m ? format(m.start, { day: 'numeric', month: 'short' }) + ' ' + clock(m.start) : '')];
+    if (found) nodes.push(title(say('Siaran game ini', 'Stream of this match')), card([videoRow(found)]));
+    if (!info || !info[1].length) nodes.push(empty(say('Belum ada penyiar Malaysia yang disahkan untuk liga ini.', 'No confirmed Malaysian broadcaster for this league.')));
+    else nodes.push(title(say('Di mana nak tonton', 'Where to watch')), card(info[1].map(serviceRow)), ...(info[2] ? [hint(...info[2])] : []));
+    return nodes;
+  }
+
+  function player(page) {
+    if (page.nodes) return page.nodes;
+    const v = page.video;
+    const box = el('div', 'tvbox');
+    const frame = el('iframe');
+    frame.title = v.title;
+    frame.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen';
+    frame.allowFullscreen = true;
+    frame.referrerPolicy = 'strict-origin-when-cross-origin'; // YouTube menolak pemain tanpa alamat asal
+    frame.src = 'https://www.youtube-nocookie.com/embed/' + v.id + '?playsinline=1&rel=0&enablejsapi=1&origin=' + encodeURIComponent(location.origin);
+    box.append(frame);
+    const trouble = rawEl('p', 'hint alert', '');
+    trouble.setAttribute('role', 'status');
+    // Pemain YouTube hantar mesej ralat: 100 dibuang, 101 dan 150 disekat di negara ini atau di luar YouTube.
+    const listen = (e) => {
+      if (!frame.isConnected) { if (!pages.includes(page)) removeEventListener('message', listen); return; }
+      if (e.source !== frame.contentWindow || typeof e.data !== 'string') return;
+      let msg;
+      try { msg = JSON.parse(e.data); } catch (err) { return; }
+      if (msg.event === 'onError') trouble.textContent = say('Video ini tak boleh main di sini. Cuba butang YouTube di bawah. Kalau masih tak boleh, ia disekat di Malaysia.', 'This video cannot play here. Try the YouTube button below. If that fails, it is blocked in Malaysia.');
+    };
+    addEventListener('message', listen);
+    frame.onload = () => frame.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: v.id }), '*');
+    page.nodes = [box, trouble, title(v.title), rawEl('p', 'hint', SERVICES[v.channel][0] + ' · ' + ago(v.at)),
+      outLink('go quiet', 'https://www.youtube.com/watch?v=' + v.id, say('Buka di YouTube ↗', 'Open in YouTube ↗')),
+      hint('Sesetengah saluran hanya benarkan videonya dibuka di YouTube.', 'Some channels only allow their videos to be opened in YouTube.')];
+    return page.nodes;
+  }
+
+  /** Butang dalam skrin game yang belum tamat. */
+  function matchButton(m) {
+    const info = RIGHTS[keyOf(m)];
+    if (!info || !info[1].length || m.state === 'post' || m.state === 'off' || Date.now() - m.start > 4 * 3600000) return [];
+    const b = rawEl('button', 'go quiet', say('Tonton: ', 'Watch: ') + info[1].slice(0, 2).map((k) => SERVICES[k][0]).join(', '));
+    b.onclick = () => openPage({ type: 'watch', match: m });
+    return [b];
+  }
+
+  return { matchButton, pick, SERVICES, RIGHTS, STREAMS, views: { tvgames: games, tvfree: free, tvpay: paid }, pages: { watch, play1: player } };
+})();
+</script>
+
+<style>
   .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding: 8px 6px; }
   .tile { position: relative; display: flex; flex-direction: column; align-items: center; gap: 7px; min-height: 88px; padding: 10px 2px 6px; border-radius: 14px; font-size: 12.5px; line-height: 1.25; text-align: center; }
   .tile span { max-width: 100%; overflow-wrap: break-word; hyphens: auto; }
@@ -7430,6 +7682,7 @@ const TrainView = (() => {
 EN['Semua ciri ada dalam Menu. Tekan ikon cari untuk jumpa dengan cepat.'] = 'Every feature is in Menu. Tap the search icon to find one fast.';
 const MenuView = (() => {
   const ICONS = {
+    tv: '<rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8M10.5 8.5v5l4-2.5z"/>',
     ball: '<circle cx="12" cy="12" r="9"/><path d="M12 8l3.8 2.8-1.4 4.4H9.6l-1.4-4.4zM12 8V3M15.8 10.8l4.8-1.5M14.4 15.2l2.9 4M9.6 15.2l-2.9 4M8.2 10.8L3.4 9.3"/>',
     table: '<path d="M4 6h16M4 12h16M4 18h16M9 6v12"/>',
     search: '<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>',
@@ -7494,6 +7747,7 @@ const MenuView = (() => {
       ['tsafe', 'pulse', 'Keselamatan', 'Safety', 'Cuaca panas, rehat, peralatan', 'Heat, rest, equipment', page('tsafe'), 'suhu'],
     ]],
     ['Bola', 'Football', [
+      ['tv', 'tv', 'Tonton live', 'Watch live', 'Siaran percuma dan penyiar rasmi', 'Free streams and official broadcasters', to('tv', 'tvgames'), 'siaran langsung streaming youtube astro sooka bein rtm percuma'],
       ['table', 'table', 'Kedudukan', 'Tables', 'Jadual liga, kalah mati, penjaring', 'League tables, knockouts, scorers', to('football', 'table'), 'liga mata'],
       ['people', 'person', 'Pemain', 'Players', 'Gol, bantuan, kad dan pemain luar negara', 'Goals, assists, cards, players abroad', to('football', 'people'), 'statistik'],
       ['week', 'week', 'Game ikut minggu', 'Matches by week', 'Liga Perdana Inggeris', 'Premier League', page('leagueWeek', EPL), 'epl jadual'],
@@ -7542,7 +7796,7 @@ const MenuView = (() => {
   const ALL = GROUPS.flatMap(([, , items]) => items);
 
   const MAX = 8;
-  let picked = store.get('quick', ['tday', 'table', 'cal', 'quiz']).filter((k) => ALL.some((x) => x[0] === k));
+  let picked = store.get('quick', ['tv', 'table', 'tday', 'cal']).filter((k) => ALL.some((x) => x[0] === k));
   let editing = false;
 
   function toggle(key) {
@@ -7634,13 +7888,14 @@ const MenuView = (() => {
     // Dibuka dari Menu, jadi ada butang kembali ke situ.
     friends: { name: 'Kawan', tabs: [['play', '']], inMenu: true },
     train: { name: 'Latihan', tabs: [['tday', 'Hari ini'], ['tplan', 'Pelan'], ['tkids', 'Atlet'], ['ttest', 'Ujian'], ['tdrill', 'Latih tubi']], inMenu: true },
+    tv: { name: 'Tonton', tabs: [['tvgames', 'Ikut game'], ['tvfree', 'Percuma'], ['tvpay', 'Langganan']], inMenu: true },
     cal: { name: 'Kalendar sukan', tabs: [['cal', '']], inMenu: true },
     other: { name: 'Sukan lain', tabs: [['f1', 'F1'], ['hockey', 'Hoki'], ['cycling', 'Basikal'], ['ath', 'Olahraga'], ['lift', 'Angkat berat']], inMenu: true },
   };
   // Tab yang seluruh isinya dibina oleh modul lain. Data mereka diurus oleh Res.
   const VIEWS = {
     table: BolaView.table, people: PeopleView.people, rank: SukanView.ranking, champs: SukanView.champions, gcal: SukanView.calendar, gmedal: SukanView.medals, gmy: SukanView.malaysia,
-    f1: SukanView.f1, hockey: SukanView.hockey, cycling: SukanView.cycling, play: PlayView.main, bmore: RacketView.main, cal: EventView.calendar, ath: EventView.athletics, lift: EventView.lifting, menu: MenuView.main, ...TrainView.views,
+    f1: SukanView.f1, hockey: SukanView.hockey, cycling: SukanView.cycling, play: PlayView.main, bmore: RacketView.main, cal: EventView.calendar, ath: EventView.athletics, lift: EventView.lifting, menu: MenuView.main, ...TrainView.views, ...WatchView.views,
   };
   let sport = 'home';
   let tab = 'home';
@@ -8381,7 +8636,7 @@ const MenuView = (() => {
       (t) => openPage(m.league === 'msl' ? { type: 'team', team: t, local: true } : { type: 'team', team: t, slug: '' }))];
     const tools = ToolView.matchTools(m);
     if (tools) nodes.push(tools);
-    nodes.push(...PlayView.matchButton(m));
+    nodes.push(...WatchView.matchButton(m), ...PlayView.matchButton(m));
     if (m.league === 'msl') {
       nodes.push(MatchView.empty('Line-up, kad dan statistik tiada untuk Liga Malaysia.'));
     } else {
@@ -8403,7 +8658,7 @@ const MenuView = (() => {
   const PAGES = {
     team: BolaView.team, calendar: TeamView.calendar, versus: TeamView.versus, settings: settingsNodes,
     player: PeopleView.player, person: PeopleView.person, search: PeopleView.search, rivals: PeopleView.rivals,
-    ...PlayView.pages, ...LeagueView.pages, ...RacketView.pages, ...TrainView.pages,
+    ...PlayView.pages, ...LeagueView.pages, ...RacketView.pages, ...TrainView.pages, ...WatchView.pages,
   };
 
   function render() {
